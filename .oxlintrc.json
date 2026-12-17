@@ -1,0 +1,47 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript", "unicorn", "oxc", "import", "node", "vitest"],
+  "env": { "node": true },
+  "rules": {
+    "typescript/no-explicit-any": "error",
+    "typescript/no-floating-promises": "error",
+    "typescript/no-misused-promises": "error",
+    "typescript/switch-exhaustiveness-check": "error",
+    "import/no-cycle": "error",
+    "no-console": "error",
+    "node/no-process-env": "error"
+  },
+  "overrides": [
+    {
+      "files": ["src/config/**/*.ts", "test/**/*.ts", "*.config.ts", "vitest.config*.ts"],
+      "rules": { "node/no-process-env": "off" }
+    },
+    {
+      "files": ["src/vehicles/domain/**/*.ts", "src/common/**/*.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": [
+                  "@nestjs/*",
+                  "@prisma/*",
+                  "pino",
+                  "pino-*",
+                  "nestjs-pino",
+                  "express",
+                  "undici",
+                  "node:http",
+                  "node:https"
+                ],
+                "message": "Domain and common code must stay framework- and IO-free (ports & adapters). Move this to infrastructure/ or presentation/."
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "ignorePatterns": ["dist", "coverage", "node_modules", "reports"]
+}
