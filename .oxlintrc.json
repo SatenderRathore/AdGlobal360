@@ -1,7 +1,9 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
   "plugins": ["typescript", "unicorn", "oxc", "import", "node", "vitest"],
-  "env": { "node": true },
+  "env": {
+    "node": true
+  },
   "rules": {
     "typescript/no-explicit-any": "error",
     "typescript/no-floating-promises": "error",
@@ -14,7 +16,9 @@
   "overrides": [
     {
       "files": ["src/config/**/*.ts", "test/**/*.ts", "*.config.ts", "vitest.config*.ts"],
-      "rules": { "node/no-process-env": "off" }
+      "rules": {
+        "node/no-process-env": "off"
+      }
     },
     {
       "files": ["src/vehicles/domain/**/*.ts", "src/common/**/*.ts"],
@@ -36,6 +40,26 @@
                   "node:https"
                 ],
                 "message": "Domain and common code must stay framework- and IO-free (ports & adapters). Move this to infrastructure/ or presentation/."
+              },
+              {
+                "group": ["**/application/**", "**/infrastructure/**", "**/presentation/**"],
+                "message": "Dependencies point inward: domain and common code must not import outer layers."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["src/vehicles/application/**/*.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["**/infrastructure/**", "**/presentation/**"],
+                "message": "Application code depends on ports: inject the adapter through its DI token (e.g. VEHICLE_SOURCE)."
               }
             ]
           }

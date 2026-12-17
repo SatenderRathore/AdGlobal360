@@ -65,10 +65,10 @@ Defaults are shown as `base` (also the production value), with per-environment o
 
 | Variable | Default | Valid values | Description |
 |---|---|---|---|
-| `HTTP_TIMEOUT_MS` | `10000` | 100–120000 | Per-request timeout |
-| `HTTP_MAX_RETRIES` | `3` | 0–10 | Retries for transient failures (network errors, 408, 429, 5xx) |
-| `HTTP_RETRY_BASE_DELAY_MS` | `500` | 0–60000, ≤ max delay | Exponential backoff base (full jitter) |
-| `HTTP_RETRY_MAX_DELAY_MS` | `8000` | 0–300000 | Backoff cap |
+| `HTTP_TIMEOUT_MS` | `10000` | 100–120000 | Deadline for one attempt, covering headers and body |
+| `HTTP_MAX_RETRIES` | `3` | 0–10 | Retries after the first attempt, for transient failures only (network errors, timeouts, 408, 429, 5xx except 501/505). `3` means up to 4 attempts |
+| `HTTP_RETRY_BASE_DELAY_MS` | `500` | 0–60000, ≤ max delay | Backoff ceiling of the first retry, doubling per retry; the actual wait is random in `[0, ceiling)` (full jitter) |
+| `HTTP_RETRY_MAX_DELAY_MS` | `8000` | 0–300000 | Cap for any single wait, including one asked for by `Retry-After`. A `Retry-After` longer than this fails the call instead of waiting |
 
 ### Ingestion
 

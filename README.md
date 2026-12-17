@@ -2,7 +2,12 @@
 
 A backend service that pulls XML from the public [NHTSA vPIC API](https://vpic.nhtsa.dot.gov/api/), transforms it into one unified JSON structure, stores it in PostgreSQL and serves it through a single GraphQL endpoint.
 
-> **Status: phases 0–2 of [ROADMAP.md](ROADMAP.md) are complete.** Scaffolding, configuration, logging, health probes and the full XML → JSON transformation layer are in place, with tests. Next: the NHTSA HTTP client (phase 3), persistence (phase 4), ingestion (phase 5) and the GraphQL API (phase 6).
+> **Status: phases 0–3 of [ROADMAP.md](ROADMAP.md) are complete.** These are in place, with tests:
+> - scaffolding, configuration, logging and health probes;
+> - the full XML → JSON transformation layer;
+> - the NHTSA HTTP client (timeouts, retries with jitter, bounded concurrency).
+>
+> Next: persistence (phase 4), ingestion (phase 5) and the GraphQL API (phase 6).
 
 ## Tech stack
 
@@ -62,13 +67,24 @@ src/
 ├── common/                 # framework-free: error taxonomy, Result type
 ├── logging/                # pino options, request ids, lifecycle events
 ├── health/                 # GET /health (liveness), GET /ready (readiness)
-└── vehicles/domain/        # pure transformation logic (no Nest, no IO)
-    ├── xml/xml-parser.ts   # step 1: XML → JSON
-    └── transform/          # step 2: JSON → validated domain objects; step 3: combine
+└── vehicles/
+    ├── vehicles.module.ts  # binds VEHICLE_SOURCE → NhtsaClient
+    ├── domain/             # pure logic (no Nest, no IO)
+    │   ├── xml/xml-parser.ts   # step 1: XML → JSON
+    │   ├── transform/          # step 2: JSON → validated domain objects; step 3: combine
+    │   └── ports/              # VehicleSourcePort: what ingestion needs from a data source
+    ├── application/
+    │   └── concurrency.ts      # mapWithConcurrency: bounded, ordered fan-out
+    └── infrastructure/
+        ├── http/               # fetchText (one GET + timeout), withRetry (full jitter, Retry-After)
+        └── nhtsa/              # NhtsaClient: implements VehicleSourcePort over HTTP
 ```
 
-oxlint enforces two architecture rules in CI:
+oxlint enforces these architecture rules in CI:
 - `src/vehicles/domain/**` and `src/common/**` must not import NestJS, Prisma, pino, Express or HTTP modules (ports & adapters).
+- Dependencies point inward:
+  - `domain/` and `common/` must not import `application/`, `infrastructure/` or `presentation/`;
+  - `application/` reaches adapters only through ports (DI tokens such as `VEHICLE_SOURCE`).
 - Only `src/config/**` may read `process.env`.
 
 ### The transformation layer
@@ -85,13 +101,32 @@ The brief's target shape is `[{ makeId, makeName, vehicleTypes: [{ typeId, typeN
 
 Errors are typed (`XmlParseError`, `TransformationError`, `ConfigValidationError`), each with a stable `code`, a `retryable` flag and structured log context.
 
+### Talking to NHTSA
+
+A full ingest makes about 12,500 HTTP calls, so the client is built to be polite and resilient. Details are in **[docs/error-handling.md](docs/error-handling.md)**.
+
+- **Timeout.** Each attempt has its own deadline, covering the headers and the body (`HTTP_TIMEOUT_MS`).
+- **Retries.** Only transient failures are retried: network errors, timeouts, 408, 429 and 5xx (except 501/505). Waits use exponential backoff with full jitter. `Retry-After` is honored as a floor, capped by `HTTP_RETRY_MAX_DELAY_MS`. Parse and validation errors are never retried.
+- **Cancellation.** An `AbortSignal` stops requests, backoff waits and the fan-out. A caller abort (`AbortedError`) is kept distinct from a timeout (`NetworkError`).
+- **Concurrency.** `mapWithConcurrency` keeps at most `INGESTION_CONCURRENCY` calls in flight (default 10) and returns results in input order.
+- **Measured live (2026-12-17):** 12,487 makes in 1.8 s; 50 makes' vehicle types in 4.5 s at concurrency 10, with no failures. That projects to about 19 minutes for a full run.
+
 ## Testing
 
-- **Unit** (`test/unit`): every transformation rule, configuration and precedence, and logging helpers. Coverage gate: **100%** lines, branches, functions and statements for `src/vehicles/domain/**`.
-- **Real-data regression** (`test/unit/vehicles/domain/real-fixtures.spec.ts`): parses genuine captured payloads, including the full makes document (12,486 makes as of 2026-12-17, gzipped to 136 KB).
-- **e2e** (`test/integration`): boots the real application and checks the health probes and request-ID handling.
+- **Unit** (`test/unit`) covers:
+  - every transformation rule;
+  - configuration and its precedence rules;
+  - the logging helpers;
+  - retry, backoff, `Retry-After` and the concurrency pool, made deterministic with fake timers, an injected `sleep`/`random` and controllable promises;
+  - error classification in the HTTP client.
 
-No test touches the network. External XML is served from fixtures.
+  Coverage gates are **100%** lines, branches, functions and statements for `src/vehicles/domain/**`, `src/vehicles/application/**` and `src/vehicles/infrastructure/{http,nhtsa}/**`.
+- **Real-data regression** (`test/unit/vehicles/domain/real-fixtures.spec.ts`): parses genuine captured payloads, including the full makes document (12,486 makes as of 2026-12-17, gzipped to 136 KB).
+- **e2e** (`test/integration`):
+  - boots the real application, checks the health probes and request-ID handling, and checks that the vehicle source is wired;
+  - runs the real HTTP client against a local server, covering resets, bodies cut off mid-stream, timeouts, refused connections and `Retry-After`.
+
+No test calls the real NHTSA API. External XML is served from captured fixtures.
 
 ## AI usage
 
@@ -99,6 +134,6 @@ The brief requires documenting AI usage. **Fill this in honestly before submitti
 
 | Tool | Used for | How it was validated |
 |---|---|---|
-| Claude Code (Claude Opus 5.5) | Probing the NHTSA API, writing [ROADMAP.md](ROADMAP.md) (design and tradeoffs), and implementing phases 0–2 (scaffold, config, logging, health, transformation layer and their tests) | `npm run verify` (typecheck, lint, format, unit + e2e tests, coverage gates); booted the built app and checked its logs; *add your own review notes here* |
+| Claude Code (Claude Opus 5.5) | Probing the NHTSA API, writing [ROADMAP.md](ROADMAP.md) (design and tradeoffs), and implementing phases 0–3 (scaffold, config, logging, health, transformation layer, NHTSA HTTP client and their tests) | `npm run verify` (typecheck, lint, format, unit + e2e tests, coverage gates); booted the built app and checked its logs; a live smoke run against NHTSA; *add your own review notes here* |
 
 *Add: what you reviewed or changed yourself, and which decisions you made.*

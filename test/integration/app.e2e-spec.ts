@@ -4,6 +4,8 @@ import request from 'supertest';
 import type { App } from 'supertest/types.js';
 import { AppModule } from '../../src/app.module.js';
 import { loadConfig } from '../../src/config/index.js';
+import { VEHICLE_SOURCE } from '../../src/vehicles/domain/index.js';
+import { NhtsaClient } from '../../src/vehicles/infrastructure/nhtsa/nhtsa.client.js';
 
 describe('Application (e2e)', () => {
   let app: INestApplication<App>;
@@ -51,5 +53,9 @@ describe('Application (e2e)', () => {
 
   it('returns 404 for unknown routes', async () => {
     await request(app.getHttpServer()).get('/does-not-exist').expect(404);
+  });
+
+  it('wires the NHTSA client behind the vehicle source port', () => {
+    expect(app.get(VEHICLE_SOURCE)).toBeInstanceOf(NhtsaClient);
   });
 });

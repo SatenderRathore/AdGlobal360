@@ -10,14 +10,18 @@
 | 0 Bootstrap | ✅ done (2026-12-17) | Nest 12 scaffold, oxlint, Prettier, Vitest, CI (lint + tests), Postgres compose, fixture capture script |
 | 1 Config + logging + health | ✅ done | Zod config validated before Nest boots, pino JSON logs, request ids, `/health`, `/ready`, shutdown timeout |
 | 2 Domain transforms | ✅ done | XML → JSON → Zod → unified structure; 100% coverage gate on `src/vehicles/domain/**` |
-| 3–11 | ⏳ next | Start with the NHTSA HTTP client (phase 3) |
+| 3 NHTSA client | ✅ done | `VehicleSourcePort`, `NhtsaClient` (fetch + timeout + retry with full jitter and `Retry-After`), `mapWithConcurrency`; 100% coverage gates; real-socket tests; live smoke run |
+| 4–11 | ⏳ next | Persistence (phase 4): Prisma schema, migrations, bulk `unnest` upserts |
 
-**Deviations from the original plan, found while building** (explained in §13, D21–D24):
+**Deviations from the original plan, found while building** (explained in §13, D21–D29):
 - **Toolchain follows the NestJS 12 defaults.** NestJS 12 ships as ESM and its CLI generates **Vitest** and **oxlint**, so those replace Jest and ESLint (D21, D22).
 - **TypeScript is pinned to 6.0.x**, not 7: typescript-eslint and ts-jest don't support 7 yet (D23).
 - **Config is validated in `main.ts` without `@nestjs/config`**, so a bad config fails as one JSON log line (D24).
 - **Extra integrity checks in the parser:** the `Count` header must match the record count, `SearchCriteria` must name the requested make, and DOCTYPEs are refused.
-- **The makes count grew from 12,484 to 12,486 in a day**, confirming that the source data changes and needs scheduled re-ingestion.
+- **The makes count went 12,484 → 12,486 → 12,487 within about 36 hours**, confirming that the source data changes and needs scheduled re-ingestion.
+- **Phase 3: the in-house retry and pool stay, for new reasons.** The project is ESM, so the original argument (p-limit/p-retry are ESM-only) no longer applies. `@nestjs/resilience` 1.0 was evaluated as the alternative (D26).
+- **The source port returns validated domain data, not XML** (D27). The client parses, so a different source can implement the same port.
+- **Live smoke run (2026-12-17):** the makes list took 1.8 s; 50 makes' vehicle types took 4.5 s at concurrency 10 with 0 failures and 0 retries. That is about 0.9 s per call, so a full run is about **19 min**.
 
 ---
 
@@ -80,7 +84,7 @@ Probed on 2026-12-16. Quote these numbers in the interview; they show you measur
 | # | Observation | Design consequence |
 |---|---|---|
 | F1 | `getallmakes` returns **12,484 makes** (~1.2 MB XML) | Full ingest is about 12.5k follow-up calls. 1.2 MB fits in memory, so no streaming parser is needed |
-| F2 | `GetVehicleTypesForMakeId` takes **~0.5 s** per call (~0.9 s under 10-way concurrency) | Sequential is about 100 min. Concurrency 10 is about 10–18 min (measured burst: 30 calls in 3.2 s, all 200, no throttling) |
+| F2 | `GetVehicleTypesForMakeId` takes **~0.5 s** per call (~0.9 s under 10-way concurrency) | Sequential is about 100 min. Concurrency 10 is about 10–19 min (measured bursts: 30 calls in 3.2 s; on 2026-12-17, 50 calls in 4.5 s through `NhtsaClient`, all 200, no throttling) |
 | F3 | A make with **one** type returns a single `<VehicleTypesForMakeIds>` element | Naive XML→JSON yields an **object, not an array**. Fix with `isArray` |
 | F4 | A make with **zero** types (or an unknown ID) returns **HTTP 200** + `<Count>0</Count>` + `<Results />` | Empty results aren't errors. `<Results />` parses as `""`, so normalize to `[]` |
 | F5 | A make is literally named **`818`** | With `parseTagValue: true` the name becomes the **number** 818. Use `parseTagValue: false` and coerce IDs explicitly |
@@ -163,8 +167,13 @@ flowchart LR
 │   │   │   ├── concurrency.ts          # mapWithConcurrency
 │   │   │   └── vehicle-query.service.ts
 │   │   ├── infrastructure/
-│   │   │   ├── nhtsa/nhtsa.client.ts   # implements VehicleSourcePort
-│   │   │   ├── http/retry.ts           # backoff + full jitter, Retry-After
+│   │   │   ├── nhtsa/
+│   │   │   │   ├── nhtsa.client.ts     # implements VehicleSourcePort (fetch → retry → parse)
+│   │   │   │   └── nhtsa-client.factory.ts
+│   │   │   ├── http/
+│   │   │   │   ├── fetch-text.ts       # one GET + timeout, errors → NetworkError / HttpStatusError
+│   │   │   │   ├── retry.ts            # backoff + full jitter, Retry-After budget
+│   │   │   │   └── retry-after.ts      # header parsing (seconds or HTTP-date)
 │   │   │   └── persistence/
 │   │   │       ├── prisma.service.ts
 │   │   │       └── prisma-vehicle.repository.ts
@@ -310,13 +319,11 @@ sequenceDiagram
   alt another run active
     DB-->>IS: unique violation → skip (log "already running")
   end
-  IS->>SRC: fetchMakesXml()  (timeout + retry)
-  SRC-->>IS: XML (1.2 MB)
-  IS->>TX: parseMakes(xml)  → Make[] (validated, deduped, trimmed)
-  loop 12,484 makes, max N in flight (default 10)
-    IS->>SRC: fetchVehicleTypesXml(makeId)  (timeout + retry + jitter)
-    SRC-->>IS: XML | error
-    IS->>TX: parseVehicleTypes(xml) → VehicleType[] | TransformationError
+  IS->>SRC: fetchMakes()  (timeout + retry, then the pure parser)
+  SRC-->>IS: Make[] (validated, deduped, trimmed) + rejected records
+  loop 12,487 makes, max N in flight (default 10)
+    IS->>SRC: fetchVehicleTypes(makeId)  (timeout + retry + jitter, then the pure parser)
+    SRC-->>IS: VehicleType[] | AppError (Network, HttpStatus, XmlParse, Transformation)
     Note over IS: record a Result per make, circuit breaker on K consecutive failures,<br/>heartbeat every 30 s, progress log every 1,000 makes
   end
   IS->>TX: combine(makes, results) → UnifiedMake[]
@@ -336,8 +343,8 @@ sequenceDiagram
 | **Fetch makes** | Failure here is **fatal** for the run, since there's nothing to enrich. The API keeps serving the old snapshot |
 | **Parse (generic XML→JSON)** | `fast-xml-parser`: `ignoreAttributes: true`, `parseTagValue: false` (F5), `trimValues: true` (F6), entities on (F6), `isArray: (_, jpath) => ARRAY_PATHS.has(jpath)` with `Response.Results.AllVehicleMakes` and `Response.Results.VehicleTypesForMakeIds` (F3) |
 | **Validate & map (JSON→domain)** | Zod schemas are the anti-corruption layer. `Results` is `z.union([z.literal(''), z.object({...})])` and `''` becomes `[]` (F4). IDs pass `^\d+$` and are converted to `number`. An invalid record inside a valid document is **skipped and logged** (counted as `invalidRecords`); an invalid document is a `TransformationError` |
-| **Fan-out** | `mapWithConcurrency(makes, INGESTION_CONCURRENCY, fn)`, a roughly 20-line worker pool (avoids ESM-only `p-limit` in a CJS Nest build). `fn` **never throws**: it returns `Result<VehicleType[], IngestionError>` so one failure can't reject the batch |
-| **Retry** | Retries network errors, timeouts (`AbortSignal.timeout`), and HTTP 408/429/5xx. Never other 4xx or parse errors. Exponential backoff with **full jitter** (`rand(0, min(max, base·2^attempt))`); honors `Retry-After` |
+| **Fan-out** | `mapWithConcurrency(makes, INGESTION_CONCURRENCY, fn)`, a roughly 30-line worker pool (D7, D26). Results keep input order. If `fn` rejects or the signal aborts, nothing new starts and in-flight calls are awaited before it rejects, so no work outlives the call. `fn` **never throws** in practice: it returns `Result<VehicleType[], IngestionError>` so one failure can't reject the batch |
+| **Retry** | Retries network errors, timeouts (`AbortSignal.timeout`), and HTTP 408/429/5xx. Never other 4xx or parse errors. Exponential backoff with **full jitter** (`rand(0, min(max, base·2^attempt))`). `Retry-After` is honored: the wait is never shorter than asked (jitter added on top), never longer than `HTTP_RETRY_MAX_DELAY_MS`, and a request for more than that fails the call instead of stalling a worker (D28). Each attempt has its own deadline covering headers **and** body |
 | **Circuit breaker** | If `INGESTION_BREAKER_THRESHOLD` (default 25) **consecutive** makes fail, abort: upstream is down, so don't fire 12k doomed requests |
 | **Combine** | Pure: `UnifiedMake[]` sorted by `makeId`; `vehicleTypes` deduped by `typeId` and sorted. Deterministic output, which makes for easy test assertions |
 | **Failure policy** | `failedRatio = failed / total`. Above `INGESTION_MAX_FAILURE_RATIO` (default 0.02): **FAILED**, nothing written. Otherwise commit and set **PARTIAL** if any failed. Failed makes keep their **previous** vehicle types (their join rows aren't touched) |
@@ -499,14 +506,17 @@ query { latestIngestionRun { status makesTotal makesSucceeded makesFailed starte
 
 | Error class (in `common/errors`) | Raised by | Retryable | Effect | Log level |
 |---|---|---|---|---|
-| `NetworkError` (DNS, reset, timeout) | NhtsaClient | ✅ backoff | After retries: makes list → run FAILED; one make → recorded as failed make | `warn` per attempt, `error` when exhausted |
-| `HttpStatusError` (status, url) | NhtsaClient | ✅ for 408/429/5xx only | Same as above | same |
+| `NetworkError` (`kind`: `timeout` or `connection`: DNS, refused, reset, dropped mid-body) | `fetchText` (NhtsaClient) | ✅ backoff | After retries: makes list → run FAILED; one make → recorded as failed make | `warn` per retry (client), `error` once when exhausted (caller) |
+| `HttpStatusError` (status, url, `retryAfterMs`, body sample) | `fetchText` (NhtsaClient) | ✅ for 408, 429, 5xx except 501/505 | Same as above | same |
+| `AbortedError` (caller's `AbortSignal`, e.g. shutdown) | retry, pool, `fetchText` | ❌ | Stops retries, backoff waits and the fan-out at once | `info` (expected during shutdown) |
 | `XmlParseError` (malformed or truncated XML) | XML parser | ❌ | Makes list → FAILED; one make → failed make | `error` (with a truncated 200-char body sample) |
 | `TransformationError` (Zod issues) | Domain mappers | ❌ | Document level → failed; record level → skipped and counted | `error` / `warn` |
 | `PersistenceError` (constraint, connection) | Repository | ✅ once for connection/serialization errors | Transaction rolls back, the previous snapshot stays live, run FAILED | `error` |
 | `IngestionAbortedError` (breaker, threshold, shutdown) | IngestionService | ❌ | Run FAILED with reason | `error` |
 | `ConfigValidationError` | Bootstrap | ❌ | Process exits with code 1 before listening | `fatal` |
 | Unknown / unexpected | anywhere | ❌ | GraphQL: masked `INTERNAL_SERVER_ERROR` + `requestId`. Process-level `unhandledRejection`/`uncaughtException` → log `fatal` then exit (let the orchestrator restart) | `fatal` / `error` |
+
+Only errors known to be transient are retried. Anything unrecognized (a bug, not the network) is rethrown untouched and never retried. The client logs each retry but **throws** the final error instead of logging it, so the caller logs it once, with run context (log or throw, never both).
 
 GraphQL error codes: `BAD_USER_INPUT` (validation), `UNAUTHENTICATED` (mutation without key), `FEATURE_DISABLED`, `INGESTION_ALREADY_RUNNING`, `INTERNAL_SERVER_ERROR`.
 
@@ -603,7 +613,7 @@ Vertical slices, each with an exit criterion, one or more commits per phase (rev
 | 0 | ✅ **Bootstrap** | `nest new` (npm, strict TS), oxlint + Prettier, `.nvmrc`, `engines`, git init, conventional commits; capture fixtures (Appendix); docker-compose with **Postgres only**; minimal CI (lint + test) | `npm run lint && npm test` green locally and in CI | 1.5 h |
 | 1 | ✅ **Config + logging + health** | Zod config schema + `AppConfigService`; `.env.example`; nestjs-pino with redaction and requestId; `/health`, `/ready`; `enableShutdownHooks`; startup/shutdown logs | Boot fails clearly on bad env; JSON logs; health OK | 1.5 h |
 | 2 | ✅ **Domain transforms (TDD)** | XML parser config; Zod raw schemas; `parseMakes`, `parseVehicleTypes`, `combine`; error classes; `Result` type | 100% coverage on `domain/`; all F3–F7 edge cases have tests | 2 h |
-| 3 | **NHTSA client** | `VehicleSourcePort`; `NhtsaClient` with native fetch, timeout, `withRetry` (full jitter, Retry-After); `mapWithConcurrency` | Unit tests for retry/timeout/concurrency green | 2 h |
+| 3 | ✅ **NHTSA client** | `VehicleSourcePort`; `NhtsaClient` with native fetch, timeout, `withRetry` (full jitter, Retry-After); `mapWithConcurrency` | Unit tests for retry/timeout/concurrency green | 2 h |
 | 4 | **Persistence** | Prisma schema + migration + raw-SQL migration (trgm, single-running index); `PrismaService`; repository with bulk `unnest` upserts in a transaction; run-tracking methods | Repository integration test against Testcontainers green | 2 h |
 | 5 | **Ingestion orchestration** | `IngestionService` (lock, heartbeat, fan-out, breaker, threshold, persist, status); triggers: startup (non-blocking, staleness check), CLI `npm run ingest`, cron (flagged) | `INGESTION_MAKES_LIMIT=200 npm run ingest` populates the DB; unit tests for every policy branch | 2.5 h |
 | 6 | **GraphQL API** | Code-first types with descriptions; `makes` (keyset, filters, totalCount), `make`, `vehicleTypes`, `latestIngestionRun`; DataLoader; `triggerIngestion` (flag + API key guard); depth limit; `formatError`; emit `schema.gql` | All README example queries work; one SQL query per page for vehicleTypes (check with Prisma query logging) | 2.5 h |
@@ -666,7 +676,7 @@ Format for each: **Decision**, then the alternatives considered, then why, then 
 - *Why:* concurrency 10 brings a full run from about 100 min to about 10–18 min while staying polite to a free public government API. Full jitter prevents synchronized retry storms. The breaker stops 12k doomed calls when upstream is down.
 - *Cost:* still minutes per full run; concurrency is a static guess (tunable via env).
 - *At scale:* adaptive concurrency (AIMD on 429/latency) or a token-bucket rate limiter.
-- *Implementation choice:* an in-house 20-line pool and retry helper instead of `p-limit`/`p-retry`, which are ESM-only and awkward in a CJS Nest build. Small, fully tested, no dependency.
+- *Implementation choice:* an in-house pool (about 30 lines) and retry helper (about 60) instead of `p-limit`/`p-retry`. The original reason (they're ESM-only, awkward in a CJS build) no longer applies now that the project is ESM; the reasons that remain are in D26.
 
 **D8: Partial-failure policy (threshold + keep previous data)**
 - *Alternatives:* all-or-nothing (one flaky call out of 12.5k fails the run); best-effort (silently store incomplete data).
@@ -756,6 +766,37 @@ Format for each: **Decision**, then the alternatives considered, then why, then 
 - DOCTYPEs are refused (vPIC never sends one), which blocks entity-expansion attacks explicitly instead of relying on library limits.
 - *Cost:* a few lines each. If vPIC ever changed `Count` semantics, every run would fail loudly. That's intended: fail closed, then investigate.
 
+
+### Decisions made during implementation (phase 3)
+
+**D26: Own retry and concurrency helpers, not `@nestjs/resilience` or `p-retry`/`p-map`**
+- *Context:* NestJS shipped `@nestjs/resilience` 1.0 in September 2026 (retry with full jitter, timeouts, circuit breakers, bulkheads). In an ESM project `p-retry` and `p-map` are usable too.
+- *Why own code:* the needs are narrow and specific:
+  - a `Retry-After` floor with a budget cap (D28);
+  - an exact split between caller aborts and timeouts;
+  - an ordered fan-out with structured-concurrency semantics.
+  
+  The planned breaker also differs: it is a run-level "abort after K consecutive failed makes", not a time-window breaker shared across calls. About 90 lines, 100% branch coverage, injectable `sleep`/`random` for deterministic tests, and every line explainable in a review.
+- *Cost:* code we maintain. `@nestjs/resilience` is three months old at 1.0.0, so adopting it now would also mean betting on a young API.
+- *At scale / revisit when:* the service gains several outbound dependencies. Then one shared resilience library (with its events and metrics) beats per-client helpers.
+
+**D27: The source port returns validated domain data, not XML**
+- *Alternatives:* `fetchMakesXml()` / `fetchVehicleTypesXml(id)`, with the ingestion service calling the parsers (the original §4.1 sketch).
+- *Why:* a port should speak the domain's language. The wire format is an adapter detail: the by-type strategy (D19), a cache or a file-based source would return different XML, or none. The parsers stay pure and in `domain/`; the adapter just calls them.
+- *Cost:* parse errors now surface from the source call. That is harmless, because they are typed (`XmlParseError`, `TransformationError`) and marked non-retryable, so the retry loop never repeats them.
+
+**D28: `Retry-After` is a floor with a budget**
+- The wait is `min(retryAfter + jitter, maxDelay)`: never sooner than the server asked, spread with jitter so callers that got the same header don't return together, and never longer than our cap.
+- If the server asks for more than `HTTP_RETRY_MAX_DELAY_MS` (default 8 s), the call fails now instead of holding one of the 10 workers hostage. The ingestion failure policy (threshold, breaker) then decides what that means for the run.
+- *Cost:* during a long throttle we fail fast rather than wait politely. That's intended: the breaker stops the run, and the next run starts fresh.
+
+**D29: Classify narrowly, retry only the known-transient**
+- Node's fetch reports every transport failure as a `TypeError` with a `cause.code` (`ECONNREFUSED`, `ENOTFOUND`, `UND_ERR_SOCKET`). Timeouts come as `TimeoutError` and caller aborts as `AbortError`. These shapes were probed against real sockets and are covered by tests against a local HTTP server.
+- Each failure is mapped to `NetworkError`, `HttpStatusError` or `AbortedError`. Anything else is rethrown untouched, so it is never retried and never disguised as a network blip.
+- Statuses: 408, 429 and 5xx retry, except 501 and 505 ("will never work"). Other 4xx are the request's fault.
+- *Found while testing:* with keep-alive, a pooled socket the server had already closed failed with `UND_ERR_SOCKET` before the request reached the server. That's one more reason connection errors must be retried.
+- *Also:* the TypeScript target and lib moved from ES2023 to ES2024, which Node 26 fully supports. The tests use `Promise.withResolvers` to control interleavings deterministically.
+
 ---
 
 ## 14. Likely interview questions
@@ -763,7 +804,9 @@ Format for each: **Decision**, then the alternatives considered, then why, then 
 | Question | Crisp answer |
 |---|---|
 | *Walk me through what happens when it starts.* | The entrypoint runs migrations, then config is validated (fail fast), then the API listens. Ingestion kicks off in the background if the snapshot is older than 24 h. The API serves the last good snapshot meanwhile. |
-| *How long does a full ingest take, and why?* | 12,484 makes at about 0.5–0.9 s each with 10 in flight is about 10–18 min (give your measured number). It's I/O-bound on upstream, and concurrency is capped deliberately for politeness. |
+| *How long does a full ingest take, and why?* | About 12,500 makes at about 0.9 s per call with 10 in flight: measured 50 makes in 4.5 s, which projects to about 19 min (replace with the phase 11 full-run number). It's I/O-bound on upstream, and concurrency is capped deliberately for politeness. |
+| *Why full jitter? What about `Retry-After`?* | Without jitter, every worker that failed in the same outage retries at the same instant and re-creates the spike. Full jitter spreads retries uniformly over the backoff window. `Retry-After` sets a floor (jitter added on top so callers don't return in lockstep), capped by our max delay; asking for more than that fails the call rather than stalling a worker. |
+| *How do you tell a timeout from a shutdown?* | Two signals combined with `AbortSignal.any`: our per-attempt `AbortSignal.timeout` and the caller's signal. Whichever is aborted decides it: a timeout is a retryable `NetworkError`, a caller abort is a non-retryable `AbortedError`. |
 | *What if NHTSA is down?* | Retries with jittered backoff, then the breaker trips after 25 consecutive failures, and the run is FAILED. Nothing is written, the API keeps serving the previous snapshot, and the logs and `latestIngestionRun` show why. |
 | *Do readers ever see half-ingested data?* | No. One transaction per run; Postgres MVCC shows readers the old snapshot until commit. |
 | *Two replicas start at once?* | The partial unique index allows only one `RUNNING` row; the second gets a unique violation and logs `ingestion.skipped`. Stale locks are reclaimed by heartbeat age. |
@@ -786,6 +829,7 @@ Saying no explicitly, with a reason, is a strength. Put this list in the README.
 - Resumable or checkpointed ingestion and a staging-table swap (D6).
 - Kubernetes manifests / Helm; a separate worker deployment (D9).
 - Raw XML archival (for replay and fidelity, D14).
+- A byte cap on upstream bodies (stream with a limit). Today the per-attempt timeout bounds a slow body, but not a fast, huge one; vPIC's largest response is about 1.2 MB.
 - Query complexity scoring (a depth limit is enough for a 3-level schema).
 
 ---
