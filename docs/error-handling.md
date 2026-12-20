@@ -106,3 +106,17 @@ Constraint violations, invalid input and SQL errors are not retryable. The log c
 The response body says only `"status": "down", "message": "Database unavailable"`. The classified error goes to the logs (`event: health.database_down`). Terminus' built-in Prisma indicator would have put the driver's error text (host, port, Prisma internals) in the public body.
 
 The connection pool connects lazily, with a 5 s connect timeout, and replaces broken connections on its own. A database outage therefore doesn't stop the service from starting, and recovery needs no restart.
+
+## GraphQL errors
+
+`formatGraphqlError` (`src/common/graphql/format-error.ts`) decides what a client may see. It is the only place that does, and it has a 100% coverage gate.
+
+| What happened | Client sees | Logged as |
+|---|---|---|
+| Our own `InvalidInputError`, `UnauthenticatedError`, `FeatureDisabledError`, `IngestionAlreadyRunningError` | Their message and `extensions.code` (`BAD_USER_INPUT`, `UNAUTHENTICATED`, `FEATURE_DISABLED`, `INGESTION_ALREADY_RUNNING`) | `graphql.client_error`, `warn` |
+| Syntax, validation, depth limit or variable coercion problems (raised by GraphQL itself) | Their message and `GRAPHQL_PARSE_FAILED` / `GRAPHQL_VALIDATION_FAILED` / `BAD_USER_INPUT` | Only in the `graphql.request` line |
+| Anything else: `PersistenceError`, a bug, a driver message | `Internal server error`, `INTERNAL_SERVER_ERROR`; no stack, no details | `graphql.error`, `error`, with the real cause |
+
+Every error gets `extensions.requestId` (the `x-request-id` header and the `requestId` in the logs), added by the observability plugin, so a client report finds its log lines. Nest's default resolver exception handler is replaced by a re-throwing filter, so each error is logged once, at the right level, rather than as a stack trace for every bad `first` argument.
+
+Order of checks for `triggerIngestion`: the API key first (an anonymous caller learns nothing about the feature flag), then the flag, then the lock. Without a configured `ADMIN_API_KEY` nobody is authenticated.

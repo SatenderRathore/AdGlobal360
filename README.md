@@ -8,7 +8,7 @@ A backend service that pulls XML from the public [NHTSA vPIC API](https://vpic.n
 > - the NHTSA HTTP client (timeouts, retries with jitter, bounded concurrency);
 > - the PostgreSQL schema, migrations and repository.
 >
-> Next: the GraphQL API (phase 6). Ingestion (phase 5) is code complete; see below.
+> Phase 5 (ingestion) and phase 6 (the GraphQL API, see below) are code complete too. Neither has been run against a real PostgreSQL yet (no Docker on the development machine); the database suites are written and wait for one.
 
 ## Tech stack
 
@@ -56,6 +56,7 @@ curl -i localhost:3000/ready    # readiness: 200 with the database up, 503 witho
 | `npm run test:ci` | Coverage + e2e with JUnit reports in `reports/` (used by CI) |
 | `npm run verify` | Everything CI checks, locally |
 | `npm run fixtures:capture` | Re-capture real NHTSA responses into `test/fixtures/nhtsa/` |
+| `npm run schema:generate` / `schema:check` | Write `schema.gql` from the code / fail if the committed copy is stale (a test checks this too) |
 | `npm run db:deploy` | Apply pending migrations (`prisma migrate deploy`) |
 | `npm run db:migrate` | Development: create a migration from `schema.prisma` changes and apply it |
 | `npm run db:generate` | Regenerate the Prisma client into `src/generated/prisma` (runs on `npm ci`) |
@@ -83,11 +84,13 @@ src/
     │   ├── transform/          # step 2: JSON → validated domain objects; step 3: combine
     │   └── ports/              # VehicleSourcePort (data source), VehicleRepositoryPort (storage)
     ├── application/
-    │   └── concurrency.ts      # mapWithConcurrency: bounded, ordered fan-out
+    │   ├── concurrency.ts      # mapWithConcurrency: bounded, ordered fan-out
+    │   ├── ingestion.service.ts, manual-ingestion.service.ts
+    │   └── vehicle-query.service.ts   # the API's read use cases: validation, cursors
     └── infrastructure/
         ├── http/               # fetchText (one GET + timeout), withRetry (full jitter, Retry-After)
         ├── nhtsa/              # NhtsaClient: implements VehicleSourcePort over HTTP
-        └── persistence/        # PrismaVehicleRepository: implements VehicleRepositoryPort
+        └── persistence/        # PrismaVehicleRepository (writes, lock), PrismaVehicleReadRepository (reads)
 prisma/
 ├── schema.prisma           # data model: the source of truth, indexes included
 └── migrations/             # generated SQL, applied by `prisma migrate deploy`
@@ -123,6 +126,45 @@ A full ingest makes about 12,500 HTTP calls, so the client is built to be polite
 - **Cancellation.** An `AbortSignal` stops requests, backoff waits and the fan-out. A caller abort (`AbortedError`) is kept distinct from a timeout (`NetworkError`).
 - **Concurrency.** `mapWithConcurrency` keeps at most `INGESTION_CONCURRENCY` calls in flight (default 10) and returns results in input order.
 - **Measured live (2026-12-17):** 12,487 makes in 1.8 s; 50 makes' vehicle types in 4.5 s at concurrency 10, with no failures. That projects to about 19 minutes for a full run.
+
+## GraphQL API
+
+One endpoint, `POST /graphql` (code-first; the generated **[schema.gql](schema.gql)** is committed, and a test fails if it goes stale). In development, open <http://localhost:3000/graphql> for GraphiQL.
+
+```graphql
+# 1. The unified JSON shape, exactly as in the brief
+query { makes(first: 5) { items { makeId makeName vehicleTypes { typeId typeName } } pageInfo { hasNextPage endCursor } totalCount } }
+
+# 2. Next page (pass the previous pageInfo.endCursor)
+query { makes(first: 5, after: "NDQw") { items { makeId makeName } pageInfo { endCursor hasNextPage } } }
+
+# 3. Filter: name search + vehicle type
+query { makes(first: 20, filter: { nameContains: "aston", vehicleTypeId: 2 }) { items { makeId makeName vehicleTypes { typeName } } } }
+
+# 4. Single make (null if unknown) and the type list
+query { make(makeId: 440) { makeId makeName vehicleTypes { typeId typeName } } vehicleTypes { typeId typeName } }
+
+# 5. Operational
+query { latestIngestionRun { status makesTotal makesSucceeded makesFailed startedAt finishedAt } }
+```
+
+```bash
+# 6. Start an ingestion in the background (needs FEATURE_INGESTION_MUTATION=true and ADMIN_API_KEY)
+curl -s localhost:3000/graphql -H 'content-type: application/json' -H "x-api-key: $ADMIN_API_KEY" \
+  -d '{"query":"mutation { triggerIngestion { id status } }"}'
+```
+
+How the read path stays fast and safe:
+
+| Concern | Approach |
+|---|---|
+| N+1 on `Make.vehicleTypes` | A DataLoader (created per request in the GraphQL context) batches every make on the page into **one** `WHERE make_id = ANY(...)` query |
+| Pagination | Keyset (`WHERE id > cursor ORDER BY id LIMIT first+1`), so page 200 costs the same as page 1. The cursor is opaque base64url of the last `makeId`. `totalCount` is a separate `COUNT(*)` with the same filter |
+| Name search | `ILIKE '%x%'` on the trigram index. User text is a bound parameter, and `%`, `_` and `\` are escaped so they match literally |
+| Abuse limits | `first` is 1 to `GRAPHQL_MAX_PAGE_SIZE`; name filter at most 100 characters; query depth at most 5 (introspection has its own budget of 20); request bodies over Express's 100 kb default are refused; HTTP batching is off; Apollo's CSRF prevention is on |
+| Errors | Clients get `BAD_USER_INPUT`, `UNAUTHENTICATED`, `FEATURE_DISABLED`, `INGESTION_ALREADY_RUNNING`, or a generic `INTERNAL_SERVER_ERROR` with `extensions.requestId` (the same id as the `x-request-id` header and the logs). Messages, stacks and database details of unexpected errors never leave the server. See [docs/error-handling.md](docs/error-handling.md) |
+| Hardening | Introspection and GraphiQL follow `GRAPHQL_INTROSPECTION` / `GRAPHQL_PLAYGROUND` (off by default in production). The mutation needs the flag **and** a constant-time-checked `x-api-key`; with no `ADMIN_API_KEY` configured it refuses everyone |
+| Not found | `make(makeId)` returns `null`, not an error |
 
 ## Data model
 

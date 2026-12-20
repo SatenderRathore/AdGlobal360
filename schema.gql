@@ -1,0 +1,137 @@
+"""
+A date-time string at UTC, such as 2019-12-03T09:54:33Z, compliant with the date-time format.
+"""
+scalar DateTime
+
+"""One attempt to refresh the data from NHTSA."""
+type IngestionRun {
+  """When the run ended. Null while RUNNING."""
+  finishedAt: DateTime
+
+  """Run identifier (UUID)."""
+  id: ID!
+
+  """Makes whose vehicle types could not be fetched."""
+  makesFailed: Int
+
+  """Makes whose vehicle types were fetched."""
+  makesSucceeded: Int
+
+  """Makes the run tried to sync. Null until known."""
+  makesTotal: Int
+
+  """When the run started."""
+  startedAt: DateTime!
+
+  """Current status."""
+  status: IngestionStatus!
+
+  """What started the run: STARTUP, SCHEDULE, MANUAL or CLI."""
+  trigger: String!
+}
+
+"""Outcome of an ingestion run."""
+enum IngestionStatus {
+  """Nothing was committed; the previous snapshot is still served."""
+  FAILED
+
+  """
+  Committed, but some makes could not be fetched and kept their previous vehicle types.
+  """
+  PARTIAL
+
+  """In progress."""
+  RUNNING
+
+  """Committed; every make was fetched."""
+  SUCCEEDED
+}
+
+"""A vehicle manufacturer (make) with the vehicle types it produces."""
+type Make {
+  """NHTSA Make_ID."""
+  makeId: Int!
+
+  """Manufacturer name as published by NHTSA."""
+  makeName: String!
+
+  """
+  Vehicle types this make produces, ordered by typeId. Empty if none are known.
+  """
+  vehicleTypes: [VehicleType!]!
+}
+
+"""One page of makes, ordered by makeId."""
+type MakePage {
+  """The makes on this page."""
+  items: [Make!]!
+
+  """Pagination state for requesting the next page."""
+  pageInfo: PageInfo!
+
+  """Makes matching the filter across all pages (not just this one)."""
+  totalCount: Int!
+}
+
+"""Narrows the makes query. Filters combine with AND."""
+input MakesFilter {
+  """
+  Case-insensitive substring match on the make name. Blank means no filter; at most 100 characters.
+  """
+  nameContains: String
+
+  """Only makes that produce this vehicle type (NHTSA VehicleTypeId)."""
+  vehicleTypeId: Int
+}
+
+type Mutation {
+  """
+  Starts an ingestion run in the background and returns it (status RUNNING). Poll `latestIngestionRun` for progress. Requires the x-api-key header; disabled unless FEATURE_INGESTION_MUTATION is on.
+  """
+  triggerIngestion: IngestionRun!
+}
+
+"""Where a page ends and whether more follow."""
+type PageInfo {
+  """
+  Opaque cursor of the last item; pass it as `after` for the next page. Null for an empty page.
+  """
+  endCursor: String
+
+  """True when at least one more make follows this page."""
+  hasNextPage: Boolean!
+}
+
+type Query {
+  """The most recently started ingestion run, or null if none has ever run."""
+  latestIngestionRun: IngestionRun
+
+  """A single make by NHTSA Make_ID, or null if it does not exist."""
+  make(makeId: Int!): Make
+
+  """
+  Makes ordered by makeId, one page at a time. `first` defaults to 50 and is capped by the server (GRAPHQL_MAX_PAGE_SIZE, default 500).
+  """
+  makes(
+    """Cursor from a previous page's pageInfo.endCursor."""
+    after: String
+
+    """Optional filters (name, vehicle type)."""
+    filter: MakesFilter
+
+    """Page size, 1 to the server maximum. Defaults to 50."""
+    first: Int = 50
+  ): MakePage!
+
+  """Every vehicle type that exists, ordered by typeId."""
+  vehicleTypes: [VehicleType!]!
+}
+
+"""A vehicle type as classified by NHTSA vPIC."""
+type VehicleType {
+  """NHTSA VehicleTypeId."""
+  typeId: Int!
+
+  """Display name, for example "Passenger Car"."""
+  typeName: String!
+}

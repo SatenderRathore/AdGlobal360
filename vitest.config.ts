@@ -1,8 +1,14 @@
+import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
+
+// `graphql` ships a CJS and an ESM build. Node (and so Nest, Apollo and the built app) uses the CJS
+// one; Vite would pick the ESM one for our sources, and two copies of the library fail `instanceof`
+// checks ("another realm"). Pin the same copy everywhere.
+const graphqlEntry = fileURLToPath(new URL('./node_modules/graphql/index.js', import.meta.url));
 
 // Unit tests: fast, no network, no database. External calls are mocked through ports.
 export default defineConfig({
-  resolve: { tsconfigPaths: true },
+  resolve: { tsconfigPaths: true, alias: { graphql: graphqlEntry } },
   test: {
     globals: true,
     root: './',
@@ -25,7 +31,15 @@ export default defineConfig({
           functions: 100,
           statements: 100,
         },
+        // What clients see of an error, and the cap on query cost: both are security boundaries.
+        'src/common/graphql/**': { lines: 100, branches: 100, functions: 100, statements: 100 },
         'src/database/persistence-errors.ts': {
+          lines: 100,
+          branches: 100,
+          functions: 100,
+          statements: 100,
+        },
+        'src/vehicles/infrastructure/persistence/prisma-vehicle-read.repository.ts': {
           lines: 100,
           branches: 100,
           functions: 100,

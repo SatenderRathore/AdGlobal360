@@ -13,9 +13,10 @@
 | 3 NHTSA client | ✅ done | `VehicleSourcePort`, `NhtsaClient` (fetch + timeout + retry with full jitter and `Retry-After`), `mapWithConcurrency`; 100% coverage gates; real-socket tests; live smoke run |
 | 4 Persistence | 🟡 code complete | Prisma 7 schema and migration, `PrismaService`, `PrismaVehicleRepository` (diff-based `unnest` writes, run lock, commit + finish in one transaction), `/ready` database check. Real-database suite written; **not yet run** (Docker Desktop paused) |
 | 5 Ingestion | 🟡 code complete | `IngestionService` (lock, heartbeat, bounded fan-out, circuit breaker, failure-ratio threshold, 50% shrink guard, shutdown abort), startup trigger with staleness check, flagged cron, `npm run ingest` CLI (exit 0 committed / 1 failed / 2 skipped). 100% coverage gate on `application/`. **Not yet run against a real database** (no Docker here): `INGESTION_MAKES_LIMIT=200 npm run ingest` still to be done |
-| 6–11 | ⏳ next | GraphQL API (phase 6) |
+| 6 GraphQL API | 🟡 code complete | `makes` (keyset, filters, `totalCount`), `make`, `vehicleTypes`, `latestIngestionRun`, `triggerIngestion` (flag + constant-time API key, returns while RUNNING), per-request DataLoader, depth limit, `formatError` masking with `requestId`, generated and committed `schema.gql` (a test keeps it current). Verified over HTTP against an in-memory read port; the read SQL was run on a real Postgres engine (PGlite) with the real migration. **The Prisma-backed read repository has not run against a Docker PostgreSQL** (no Docker here) |
+| 7–11 | ⏳ next | Integration tests with MSW, Docker, CI, docs, hardening |
 
-**Deviations from the original plan, found while building** (explained in §13, D21–D35):
+**Deviations from the original plan, found while building** (explained in §13, D21–D41):
 - **Toolchain follows the NestJS 12 defaults.** NestJS 12 ships as ESM and its CLI generates **Vitest** and **oxlint**, so those replace Jest and ESLint (D21, D22).
 - **TypeScript is pinned to 6.0.x**, not 7: typescript-eslint and ts-jest don't support 7 yet (D23).
 - **Config is validated in `main.ts` without `@nestjs/config`**, so a bad config fails as one JSON log line (D24).
@@ -28,6 +29,7 @@
 - **The trigram and partial indexes are declared in `schema.prisma`** (two preview features), not in hand-written SQL, so `migrate dev` can't drop them as drift (D31).
 - **Writes are diffs, and the run is finished in the same transaction as its data** (D32, D33).
 - **The built-in terminus Prisma check leaked the database host and Prisma internals in the public `/ready` body.** It is replaced by a sanitized indicator (D35).
+- **Phase 6: the mutation answers while the run is still RUNNING (D37), errors are masked in one function (D38), and `schema.gql` is generated, with a test that keeps it current (D39).**
 
 ---
 
@@ -633,7 +635,7 @@ Vertical slices, each with an exit criterion, one or more commits per phase (rev
 | 3 | ✅ **NHTSA client** | `VehicleSourcePort`; `NhtsaClient` with native fetch, timeout, `withRetry` (full jitter, Retry-After); `mapWithConcurrency` | Unit tests for retry/timeout/concurrency green | 2 h |
 | 4 | **Persistence** | Prisma schema + migration + raw-SQL migration (trgm, single-running index); `PrismaService`; repository with bulk `unnest` upserts in a transaction; run-tracking methods | Repository integration test against Testcontainers green | 2 h |
 | 5 | ✅ **Ingestion orchestration** | `IngestionService` (lock, heartbeat, fan-out, breaker, threshold, persist, status); triggers: startup (non-blocking, staleness check), CLI `npm run ingest`, cron (flagged) | `INGESTION_MAKES_LIMIT=200 npm run ingest` populates the DB; unit tests for every policy branch | 2.5 h |
-| 6 | **GraphQL API** | Code-first types with descriptions; `makes` (keyset, filters, totalCount), `make`, `vehicleTypes`, `latestIngestionRun`; DataLoader; `triggerIngestion` (flag + API key guard); depth limit; `formatError`; emit `schema.gql` | All README example queries work; one SQL query per page for vehicleTypes (check with Prisma query logging) | 2.5 h |
+| 6 | ✅ **GraphQL API** | Code-first types with descriptions; `makes` (keyset, filters, totalCount), `make`, `vehicleTypes`, `latestIngestionRun`; DataLoader; `triggerIngestion` (flag + API key guard); depth limit; `formatError`; emit `schema.gql` | All README example queries work; one SQL query per page for vehicleTypes (check with Prisma query logging) | 2.5 h |
 | 7 | **Integration tests** | MSW handlers serving fixtures; e2e: ingest → DB → GraphQL; idempotent re-run; failed run preserves data | `npm run test:e2e` green in CI | 2 h |
 | 8 | **Docker** | Multi-stage Dockerfile; `.dockerignore`; entrypoint with migrations; compose `app` service; healthcheck | Fresh clone, then `docker compose up --build` serves data | 1 h |
 | 9 | **CI complete** | build job, artifacts (coverage, junit, dist, image digest), caching | All three jobs green on GitHub | 1 h |
@@ -853,6 +855,30 @@ Format for each: **Decision**, then the alternatives considered, then why, then 
 - *Found:* terminus' built-in `PrismaHealthIndicator` returns the driver's error text in the public `/ready` body: the database host and port, plus Prisma's invocation trace.
 - `DatabaseHealthIndicator` returns only `status: "down"`, logs the classified error, and has a 1.5 s timeout.
 - The pool connects lazily with a 5 s connect timeout. A database outage never stops the process from booting; `/health` stays 200 and `/ready` turns 503.
+
+### Decisions made during implementation (phase 6)
+
+**D36: A separate read port**
+- `VehicleReadPort` (queries) sits beside `VehicleRepositoryPort` (writes and the lock). The API needs reads only, ingestion needs none of them, and the 100%-covered ingestion tests keep their mocks unchanged.
+- The reads are raw SQL, so each is exactly the statement §5.3 describes and user text is always a bound parameter. The statements were run against a real Postgres engine (PGlite) with the real migration; the Prisma wiring around them still needs the Docker suite.
+
+**D37: `triggerIngestion` returns while the run is RUNNING**
+- A full run takes about 19 minutes, so the mutation can't wait for it. `IngestionService.run` gained an `onStarted` callback, called once the lock is taken. `ManualIngestionService.start()` resolves on it, and rejects with `INGESTION_ALREADY_RUNNING` if the run is skipped.
+- Authentication runs before the flag check, and an unset `ADMIN_API_KEY` refuses everyone (fail closed), so enabling the flag without a key never opens the mutation.
+
+**D38: The client-visible error contract lives in one function**
+- `formatGraphqlError` allows two things through: our own coded errors, and GraphQL's own request errors. Everything else, every `PersistenceError` included, becomes `INTERNAL_SERVER_ERROR`. A safe-looking code on a wrapped non-GraphQL error is not trusted.
+- The request id can't be added there (no context), so an Apollo plugin adds it in `willSendResponse` and writes the `graphql.request` log line.
+- A re-throwing exception filter on the resolvers stops Nest from logging a stack trace for every bad argument.
+
+**D39: `schema.gql` is generated, not written at boot**
+- The server builds the schema in memory (`autoSchemaFile: true`), so a read-only container filesystem works. `npm run schema:generate` builds the same SDL from the resolvers alone (no database), and an e2e test fails if the committed file differs from both the generator and the served schema.
+
+**D40: The depth cap is 5, with a separate budget of 20 for introspection**
+- The schema's legitimate maximum is 4 (`makes → items → vehicleTypes → typeId`), so the cap is headroom for future fields. Introspection recurses by design (`ofType`), so it is limited separately instead of being exempt.
+
+**D41: Vitest must load the same `graphql` copy as Nest**
+- `graphql` ships CJS and ESM builds. Node loads CJS; Vite picks ESM for our sources. Two copies fail every `instanceof` check ("another realm") and made all errors look unexpected. Both Vitest configs alias `graphql` to the CJS entry, which is what the built app uses.
 
 ---
 

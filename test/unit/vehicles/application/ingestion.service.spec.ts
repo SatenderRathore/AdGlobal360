@@ -379,6 +379,22 @@ describe('IngestionService', () => {
       expect(source.fetchMakes).not.toHaveBeenCalled();
     });
 
+    it('reports the started run to onStarted once the lock is taken, and only then', async () => {
+      const { service, repository, source } = setup();
+      const onStarted = vi.fn();
+      source.fetchMakes.mockImplementation(() => {
+        expect(onStarted).toHaveBeenCalledTimes(1);
+        return Promise.resolve({ items: [{ makeId: 1, makeName: 'A' }], rejected: [] });
+      });
+      await service.run('MANUAL', { onStarted });
+      expect(onStarted).toHaveBeenCalledWith(run());
+
+      onStarted.mockClear();
+      repository.startRun.mockResolvedValue({ acquired: false, activeRun: null });
+      await service.run('MANUAL', { onStarted });
+      expect(onStarted).not.toHaveBeenCalled();
+    });
+
     it('skips when the lock holder vanished before it could be read', async () => {
       const { service, repository } = setup();
       repository.startRun.mockResolvedValue({ acquired: false, activeRun: null });

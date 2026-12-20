@@ -28,3 +28,9 @@ export {
   VEHICLE_REPOSITORY,
   type VehicleRepositoryPort,
 } from './ports/vehicle-repository.port.js';
+export {
+  type MakePageQuery,
+  type MakePageSlice,
+  VEHICLE_READ,
+  type VehicleReadPort,
+} from './ports/vehicle-read.port.js';

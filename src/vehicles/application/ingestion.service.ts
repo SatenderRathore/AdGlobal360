@@ -59,6 +59,8 @@ export type IngestionResult = FinishedRun | SkippedRun;
 export interface RunOptions {
   /** Cancels the run (shutdown, Ctrl-C). The run finishes as FAILED and commits nothing. */
   readonly signal?: AbortSignal;
+  /** Called once the lock is taken and the run is RUNNING, before any work starts. */
+  readonly onStarted?: (run: IngestionRun) => void;
 }
 
 /** Why a run is being stopped from the inside. */
@@ -102,7 +104,7 @@ export class IngestionService implements OnApplicationShutdown {
       this.logger.info({ event: 'ingestion.skipped', trigger }, 'Ingestion already running here');
       return Promise.resolve({ kind: 'skipped', activeRun: null });
     }
-    const promise = this.execute(trigger, options.signal).finally(() => {
+    const promise = this.execute(trigger, options).finally(() => {
       this.active = undefined;
     });
     this.active = promise;
@@ -119,10 +121,8 @@ export class IngestionService implements OnApplicationShutdown {
     await this.active?.catch(() => undefined);
   }
 
-  private async execute(
-    trigger: IngestionTrigger,
-    callerSignal: AbortSignal | undefined,
-  ): Promise<IngestionResult> {
+  private async execute(trigger: IngestionTrigger, options: RunOptions): Promise<IngestionResult> {
+    const callerSignal = options.signal;
     const abandoned = await this.repository.abandonStaleRuns(this.timings.staleRunAfterMs);
     for (const run of abandoned) {
       this.logger.warn(
@@ -143,6 +143,7 @@ export class IngestionService implements OnApplicationShutdown {
     const runId = started.run.id;
     const startedAt = performance.now();
     this.logger.info({ event: 'ingestion.started', runId, trigger }, 'Ingestion started');
+    options.onStarted?.(started.run);
 
     const stop = new AbortController();
     let stopReason: StopReason | undefined;

@@ -3,6 +3,7 @@ import { type AppConfig, AppConfigModule } from './config/index.js';
 import { HealthModule } from './health/health.module.js';
 import { LoggingModule } from './logging/logging.module.js';
 import { IngestionTriggersModule } from './vehicles/ingestion-triggers.module.js';
+import { GraphqlApiModule } from './vehicles/presentation/graphql/graphql-api.module.js';
 import { VehiclesModule } from './vehicles/vehicles.module.js';
 
 @Module({})
@@ -16,6 +17,7 @@ export class AppModule {
         LoggingModule,
         HealthModule,
         VehiclesModule,
+        GraphqlApiModule,
         IngestionTriggersModule,
       ],
     };

@@ -1,4 +1,11 @@
 export { AbortedError, throwIfAborted } from './aborted.error.js';
+export {
+  CLIENT_SAFE_ERROR_CODES,
+  FeatureDisabledError,
+  IngestionAlreadyRunningError,
+  InvalidInputError,
+  UnauthenticatedError,
+} from './api.errors.js';
 export { AppError, toValidationIssues, type ValidationIssue } from './app-error.js';
 export { ConfigValidationError } from './config-validation.error.js';
 export {
