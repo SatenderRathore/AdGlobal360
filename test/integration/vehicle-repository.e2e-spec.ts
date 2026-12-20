@@ -12,7 +12,12 @@ import type { VehicleSnapshot } from '../../src/vehicles/domain/ports/vehicle-re
 import { PrismaVehicleRepository } from '../../src/vehicles/infrastructure/persistence/prisma-vehicle.repository.js';
 import { catchRejection } from '../helpers/catch-error.js';
 import { readFixture } from '../helpers/nhtsa-fixtures.js';
-import { prismaCli, startMigratedPostgres, type TestDatabase } from '../helpers/postgres.js';
+import {
+  ALL_TABLES,
+  prismaCli,
+  startMigratedPostgres,
+  type TestDatabase,
+} from '../helpers/postgres.js';
 
 const SUMMARY: RunSummary = { makesTotal: 3, makesSucceeded: 3, makesFailed: 0, failedMakeIds: [] };
 
@@ -58,7 +63,7 @@ describe('PrismaVehicleRepository (real PostgreSQL)', () => {
   });
 
   beforeEach(async () => {
-    await prisma.$executeRaw`TRUNCATE make_vehicle_types, makes, vehicle_types, ingestion_runs`;
+    await prisma.$executeRawUnsafe(`TRUNCATE ${ALL_TABLES}`);
   });
 
   async function startedRun(): Promise<IngestionRun> {

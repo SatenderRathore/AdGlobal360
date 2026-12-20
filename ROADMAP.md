@@ -14,9 +14,10 @@
 | 4 Persistence | 🟡 code complete | Prisma 7 schema and migration, `PrismaService`, `PrismaVehicleRepository` (diff-based `unnest` writes, run lock, commit + finish in one transaction), `/ready` database check. Real-database suite written; **not yet run** (Docker Desktop paused) |
 | 5 Ingestion | 🟡 code complete | `IngestionService` (lock, heartbeat, bounded fan-out, circuit breaker, failure-ratio threshold, 50% shrink guard, shutdown abort), startup trigger with staleness check, flagged cron, `npm run ingest` CLI (exit 0 committed / 1 failed / 2 skipped). 100% coverage gate on `application/`. **Not yet run against a real database** (no Docker here): `INGESTION_MAKES_LIMIT=200 npm run ingest` still to be done |
 | 6 GraphQL API | 🟡 code complete | `makes` (keyset, filters, `totalCount`), `make`, `vehicleTypes`, `latestIngestionRun`, `triggerIngestion` (flag + constant-time API key, returns while RUNNING), per-request DataLoader, depth limit, `formatError` masking with `requestId`, generated and committed `schema.gql` (a test keeps it current). Verified over HTTP against an in-memory read port; the read SQL was run on a real Postgres engine (PGlite) with the real migration. **The Prisma-backed read repository has not run against a Docker PostgreSQL** (no Docker here) |
-| 7–11 | ⏳ next | Integration tests with MSW, Docker, CI, docs, hardening |
+| 7 Integration tests | 🟡 code complete | `test/integration/ingestion-pipeline.e2e-spec.ts` (13 tests): NHTSA faked with MSW 3 from the captured fixtures, the real app → real PostgreSQL → GraphQL over HTTP. Covers a clean run (unified shape, request accounting, retries), idempotent re-run (all-zero stats), upstream changes (insert/rename/delete/link diffs), PARTIAL keeping a failed make's types, four failure modes that leave the previous snapshot served, the mutation (RUNNING answer, `INGESTION_ALREADY_RUNNING`, old data served until commit) and a wrong API key. **Run here against PGlite via `TEST_DATABASE_URL`** (no Docker): 13/13; the whole e2e suite is 87/89, the two failures being a PGlite socket desync after a failed statement inside a transaction (D43). This also ran the phase 4–6 database suites for the first time. The Testcontainers run in CI is still to be seen |
+| 8–11 | ⏳ next | Docker, CI, docs, hardening |
 
-**Deviations from the original plan, found while building** (explained in §13, D21–D41):
+**Deviations from the original plan, found while building** (explained in §13, D21–D43):
 - **Toolchain follows the NestJS 12 defaults.** NestJS 12 ships as ESM and its CLI generates **Vitest** and **oxlint**, so those replace Jest and ESLint (D21, D22).
 - **TypeScript is pinned to 6.0.x**, not 7: typescript-eslint and ts-jest don't support 7 yet (D23).
 - **Config is validated in `main.ts` without `@nestjs/config`**, so a bad config fails as one JSON log line (D24).
@@ -30,6 +31,7 @@
 - **Writes are diffs, and the run is finished in the same transaction as its data** (D32, D33).
 - **The built-in terminus Prisma check leaked the database host and Prisma internals in the public `/ready` body.** It is replaced by a sanitized indicator (D35).
 - **Phase 6: the mutation answers while the run is still RUNNING (D37), errors are masked in one function (D38), and `schema.gql` is generated, with a test that keeps it current (D39).**
+- **Phase 7: MSW is at 3.x (`onUnhandledFrame` replaces `onUnhandledRequest`), and the e2e suites can run against an external disposable database through `TEST_DATABASE_URL` (D42, D43).**
 
 ---
 
@@ -636,7 +638,7 @@ Vertical slices, each with an exit criterion, one or more commits per phase (rev
 | 4 | **Persistence** | Prisma schema + migration + raw-SQL migration (trgm, single-running index); `PrismaService`; repository with bulk `unnest` upserts in a transaction; run-tracking methods | Repository integration test against Testcontainers green | 2 h |
 | 5 | ✅ **Ingestion orchestration** | `IngestionService` (lock, heartbeat, fan-out, breaker, threshold, persist, status); triggers: startup (non-blocking, staleness check), CLI `npm run ingest`, cron (flagged) | `INGESTION_MAKES_LIMIT=200 npm run ingest` populates the DB; unit tests for every policy branch | 2.5 h |
 | 6 | ✅ **GraphQL API** | Code-first types with descriptions; `makes` (keyset, filters, totalCount), `make`, `vehicleTypes`, `latestIngestionRun`; DataLoader; `triggerIngestion` (flag + API key guard); depth limit; `formatError`; emit `schema.gql` | All README example queries work; one SQL query per page for vehicleTypes (check with Prisma query logging) | 2.5 h |
-| 7 | **Integration tests** | MSW handlers serving fixtures; e2e: ingest → DB → GraphQL; idempotent re-run; failed run preserves data | `npm run test:e2e` green in CI | 2 h |
+| 7 🟡 | **Integration tests** | MSW handlers serving fixtures; e2e: ingest → DB → GraphQL; idempotent re-run; failed run preserves data | `npm run test:e2e` green in CI | 2 h |
 | 8 | **Docker** | Multi-stage Dockerfile; `.dockerignore`; entrypoint with migrations; compose `app` service; healthcheck | Fresh clone, then `docker compose up --build` serves data | 1 h |
 | 9 | **CI complete** | build job, artifacts (coverage, junit, dist, image digest), caching | All three jobs green on GitHub | 1 h |
 | 10 | **Docs** | README (§16), `docs/*.md` from §2–§8 with Mermaid diagrams, **AI usage section**, schema docs link | A new dev can run it from the README alone | 2 h |
@@ -879,6 +881,15 @@ Format for each: **Decision**, then the alternatives considered, then why, then 
 
 **D41: Vitest must load the same `graphql` copy as Nest**
 - `graphql` ships CJS and ESM builds. Node loads CJS; Vite picks ESM for our sources. Two copies fail every `instanceof` check ("another realm") and made all errors look unexpected. Both Vitest configs alias `graphql` to the CJS entry, which is what the built app uses.
+
+**D42: MSW 3 fakes NHTSA at the `fetch` level, on a `.test` host**
+- The real `NhtsaClient` (timeouts, retries, XML parsing) runs unchanged; MSW intercepts its `fetch`. The base URL is `https://vpic.nhtsa.test/...` (a reserved TLD), so a leak would fail to resolve rather than hit the real API.
+- MSW 3 replaced `onUnhandledRequest` with `onUnhandledFrame`. Unhandled requests fail the test, except to localhost, which supertest uses.
+- A `once` handler is spent as soon as its URL pattern matches, even if the resolver falls through, so per-make overrides match the exact path rather than `:makeId`.
+
+**D43: `TEST_DATABASE_URL` runs the e2e suites without Docker**
+- When set, the suites migrate and truncate that database instead of starting a Testcontainers PostgreSQL, and Vitest runs the files one at a time (they share it). It must be disposable: every test truncates all tables.
+- It was used to verify phases 4–7 here against PGlite (Postgres compiled to WASM, with `pg_trgm`) behind `pglite-socket`. Two repository tests fail there only: after a failed statement inside a transaction, the socket server returns each later query's predecessor's result. A bare `pg` probe reproduced it outside the app, so it's a PGlite artifact; those two need real PostgreSQL (CI).
 
 ---
 

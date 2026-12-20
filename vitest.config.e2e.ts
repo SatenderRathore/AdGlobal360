@@ -14,6 +14,9 @@ export default defineConfig({
     root: './',
     include: ['test/integration/**/*.e2e-spec.ts'],
     environment: 'node',
+    // Each suite owns its database (a Testcontainers PostgreSQL). With TEST_DATABASE_URL they
+    // share one, so they must take turns.
+    fileParallelism: !process.env['TEST_DATABASE_URL'],
     testTimeout: 30_000,
     hookTimeout: 60_000,
   },

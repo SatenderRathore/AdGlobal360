@@ -8,7 +8,7 @@ A backend service that pulls XML from the public [NHTSA vPIC API](https://vpic.n
 > - the NHTSA HTTP client (timeouts, retries with jitter, bounded concurrency);
 > - the PostgreSQL schema, migrations and repository.
 >
-> Phase 5 (ingestion) and phase 6 (the GraphQL API, see below) are code complete too. Neither has been run against a real PostgreSQL yet (no Docker on the development machine); the database suites are written and wait for one.
+> Phase 5 (ingestion), phase 6 (the GraphQL API, see below) and phase 7 (end-to-end tests: faked NHTSA → PostgreSQL → GraphQL) are code complete too. Without Docker on the development machine, the database suites were run against PGlite through `TEST_DATABASE_URL` (all pass except two rollback tests that hit a PGlite limitation); the Testcontainers run in CI is still to be confirmed.
 
 ## Tech stack
 
@@ -223,9 +223,16 @@ Details and tradeoffs are in [ROADMAP.md](ROADMAP.md) §3 and D30–D35.
   - boots the real application without a database: `/health` stays 200, `/ready` is 503 with no internals in the body;
   - checks request-ID handling and that each port is wired to its adapter;
   - runs the repository against a **real PostgreSQL 17** in Docker (Testcontainers), with the real migrations applied. This covers schema drift, the run lock (including 10 concurrent starts), stale-run recovery, diff writes, rollback, and a commit of all 12,486 real makes;
-  - runs the real HTTP client against a local server, covering resets, bodies cut off mid-stream, timeouts, refused connections and `Retry-After`.
+  - runs the real HTTP client against a local server, covering resets, bodies cut off mid-stream, timeouts, refused connections and `Retry-After`;
+  - runs the **whole pipeline** (`ingestion-pipeline.e2e-spec.ts`): NHTSA is faked with [MSW](https://mswjs.io/) serving the captured fixtures, the real app ingests into PostgreSQL, and the results are read back through GraphQL over HTTP. It covers a clean run with retries, an idempotent re-run, upstream renames/removals/type changes, a PARTIAL run, failed runs that leave the previous data served, and the `triggerIngestion` mutation (concurrency, auth).
 
-No test calls the real NHTSA API. External XML is served from captured fixtures. The database suite needs Docker running locally; GitHub Actions runners have it.
+No test calls the real NHTSA API. External XML is served from captured fixtures, and any request MSW doesn't handle fails the test. The database suites need Docker running locally; GitHub Actions runners have it.
+
+Without Docker, point them at a **disposable** PostgreSQL 17 instead (every test truncates all tables; the files then run one at a time):
+
+```bash
+TEST_DATABASE_URL=postgresql://user:pass@localhost:5432/vehicles_test npm run test:e2e
+```
 
 ## AI usage
 
@@ -233,7 +240,7 @@ The brief requires documenting AI usage. **Fill this in honestly before submitti
 
 | Tool | Used for | How it was validated |
 |---|---|---|
-| Claude Code (Claude Opus 5.5) | Probing the NHTSA API, writing [ROADMAP.md](ROADMAP.md) (design and tradeoffs), and implementing phases 0–4 (scaffold, config, logging, health, transformation layer, NHTSA HTTP client, persistence and their tests) | `npm run verify` (typecheck, lint, format, unit + e2e tests, coverage gates); booted the built app and checked its logs; a live smoke run against NHTSA; *add your own review notes here* |
+| Claude Code (Claude Opus 5.5) | Probing the NHTSA API, writing [ROADMAP.md](ROADMAP.md) (design and tradeoffs), and implementing phases 0–7 (scaffold, config, logging, health, transformation layer, NHTSA HTTP client, persistence, ingestion, GraphQL API, end-to-end tests) | `npm run verify` (typecheck, lint, format, unit + e2e tests, coverage gates); booted the built app and checked its logs; a live smoke run against NHTSA; *add your own review notes here* |
 
 *Add: what you reviewed or changed yourself, and which decisions you made.*
 
