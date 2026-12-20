@@ -2,13 +2,19 @@
 
 A backend service that pulls XML from the public [NHTSA vPIC API](https://vpic.nhtsa.dot.gov/api/), transforms it into one unified JSON structure, stores it in PostgreSQL and serves it through a single GraphQL endpoint.
 
-> **Status: phases 0–3 of [ROADMAP.md](ROADMAP.md) are complete, and phase 4 (persistence) is code complete.** These are in place, with tests:
-> - scaffolding, configuration, logging and health probes;
-> - the full XML → JSON transformation layer;
-> - the NHTSA HTTP client (timeouts, retries with jitter, bounded concurrency);
-> - the PostgreSQL schema, migrations and repository.
->
-> Phase 5 (ingestion), phase 6 (the GraphQL API, see below) and phase 7 (end-to-end tests: faked NHTSA → PostgreSQL → GraphQL) are code complete too. Without Docker on the development machine, the database suites were run against PGlite through `TEST_DATABASE_URL` (all pass except two rollback tests that hit a PGlite limitation); the Testcontainers run in CI is still to be confirmed.
+> **Status:** phases 0–10 of [ROADMAP.md](ROADMAP.md) are code complete (including Docker, CI and these docs). Not yet seen: a Docker build, the CI run on GitHub, and a full live ingestion (see [Measured results](#measured-results)). Without Docker on the development machine, the database suites were run against PGlite through `TEST_DATABASE_URL` (all pass except two rollback tests that hit a PGlite limitation).
+
+## Documentation
+
+| Doc | Contents |
+|---|---|
+| [docs/architecture.md](docs/architecture.md) | Layers, dependency rules, component diagram |
+| [docs/ingestion-pipeline.md](docs/ingestion-pipeline.md) | Sequence diagram, stages, failure policies, triggers |
+| [docs/error-handling.md](docs/error-handling.md) | Error taxonomy, retries, database and GraphQL errors, ingestion policy |
+| [docs/logging.md](docs/logging.md) | Conventions, redaction, every event |
+| [docs/configuration.md](docs/configuration.md) | Every environment variable and its precedence |
+| [schema.gql](schema.gql) | The generated GraphQL schema |
+| [ROADMAP.md](ROADMAP.md) | Design rationale and decisions D1–D43 |
 
 ## Tech stack
 
@@ -23,6 +29,15 @@ A backend service that pulls XML from the public [NHTSA vPIC API](https://vpic.n
 | Logging | pino via nestjs-pino (JSON) |
 | Tests | Vitest 5 + supertest + Testcontainers (real PostgreSQL) |
 | Lint / format | oxlint (type-aware) + Prettier |
+
+## Quick start (Docker)
+
+```bash
+docker compose up --build        # Postgres + app; migrations run on start
+# open http://localhost:3000/graphql and run: query { latestIngestionRun { status makesSucceeded } }
+```
+
+Ingestion is capped at 200 makes by default; override with `INGESTION_MAKES_LIMIT=0 docker compose up --build` for all makes.
 
 ## Quick start (local)
 
@@ -65,7 +80,7 @@ curl -i localhost:3000/ready    # readiness: 200 with the database up, 503 witho
 
 Environment variables, validated with Zod at startup. An invalid config exits with code 1 and one structured log line. See **[docs/configuration.md](docs/configuration.md)** for every variable, its default and the precedence rules. `.env.example` is a ready-to-copy development setup.
 
-## Architecture (so far)
+## Architecture
 
 ```
 src/
@@ -234,16 +249,6 @@ Without Docker, point them at a **disposable** PostgreSQL 17 instead (every test
 TEST_DATABASE_URL=postgresql://user:pass@localhost:5432/vehicles_test npm run test:e2e
 ```
 
-## AI usage
-
-The brief requires documenting AI usage. **Fill this in honestly before submitting.**
-
-| Tool | Used for | How it was validated |
-|---|---|---|
-| Claude Code (Claude Opus 5.5) | Probing the NHTSA API, writing [ROADMAP.md](ROADMAP.md) (design and tradeoffs), and implementing phases 0–7 (scaffold, config, logging, health, transformation layer, NHTSA HTTP client, persistence, ingestion, GraphQL API, end-to-end tests) | `npm run verify` (typecheck, lint, format, unit + e2e tests, coverage gates); booted the built app and checked its logs; a live smoke run against NHTSA; *add your own review notes here* |
-
-*Add: what you reviewed or changed yourself, and which decisions you made.*
-
 ## Running an ingestion
 
 ```bash
@@ -253,3 +258,70 @@ INGESTION_MAKES_LIMIT=200 npm run ingest   # builds, ingests the first 200 makes
 Exit codes: `0` data committed (`SUCCEEDED` or `PARTIAL`), `1` failed, `2` skipped because another run holds the lock. The server also ingests on boot when the stored snapshot is older than `INGESTION_STALE_AFTER_HOURS` (`FEATURE_INGEST_ON_STARTUP`), and on `INGESTION_CRON` when `FEATURE_SCHEDULED_INGESTION` is on.
 
 Policies, in order: a failed makes list, an empty one, or one under half the stored count fails the run; `INGESTION_BREAKER_THRESHOLD` consecutive failed makes stop it; above `INGESTION_MAX_FAILURE_RATIO` failed makes it fails; otherwise it commits (`PARTIAL` if any make failed, and those makes keep their previous types). A failed run never touches the served snapshot. `INGESTION_MAKES_LIMIT` is a dev shortcut: it makes the snapshot contain only those makes.
+
+## CI
+
+`.github/workflows/ci.yml` runs on every push and pull request:
+
+| Job | Does | Artifacts |
+|---|---|---|
+| `lint` | typecheck, oxlint (type-aware, with the architecture rules), Prettier, `schema:check` | none |
+| `test` | `npm run test:ci`: unit tests with coverage gates, then e2e against PostgreSQL (Testcontainers) | `test-reports` (coverage, JUnit) |
+| `build` (needs both) | `npm run build`, packs `dist.tar.gz`, builds the Docker image with the GHA cache, pushes to GHCR on `main` only | `build-artifacts` (dist, image digest) |
+
+## Design decisions & tradeoffs
+
+The reasoning for each is in [ROADMAP.md](ROADMAP.md) §13 (D1–D43). The main ones:
+
+| Decision | Why |
+|---|---|
+| PostgreSQL, normalized (makes, types, join table) | About 10 types are shared by 12,500 makes; NHTSA ids as natural keys make upserts idempotent |
+| Ingest in the background, serve from the database | Reads never wait on 12,500 upstream calls, and an upstream outage doesn't take the API down |
+| Whole snapshot in one transaction, diff writes | Readers see the old or the new data, never a mix; unchanged re-runs write nothing |
+| Ports and adapters, enforced by lint | The domain is pure and testable; the source and the store can be swapped |
+| In-house retry and concurrency pool | About 60 lines, fully tested with fake timers, with exactly the semantics needed (full jitter, `Retry-After` as a floor) |
+| DB-based run lock (partial unique index) | Atomic across replicas without Redis |
+| Keyset pagination + DataLoader + depth limit | Constant-cost pages, no N+1, bounded queries |
+| Code-first GraphQL with a committed `schema.gql` | Typed, documented, and a test fails if it goes stale |
+| Zod as the anti-corruption layer | A renamed upstream element fails loudly instead of reading as "no data" |
+
+## Measured results
+
+**Full live ingestion: not yet run.** It needs a PostgreSQL (`docker compose up`) and about 20 minutes. To produce the numbers:
+
+```bash
+docker compose up -d postgres && npm run db:deploy
+INGESTION_MAKES_LIMIT=0 npm run ingest        # all makes
+```
+
+then read the `ingestion.finished` log line and `latestIngestionRun`, and fill in the table:
+
+| Metric | Value |
+|---|---|
+| Date | _pending_ |
+| Makes / vehicle types / links | _pending_ |
+| Duration | _pending_ |
+| Failed makes / retries | _pending_ |
+
+What has been measured against the live API (2026-12-17, no database): the makes list (12,487 makes) in 1.8 s, and 50 makes' vehicle types in 4.5 s at concurrency 10 with no failures, which projects to about **19 minutes** for a full run. The makes count moved 12,484 → 12,486 → 12,487 within about 36 hours, which is why re-ingestion exists.
+
+## Future work
+
+- Resumable ingestion and a staging-table swap for very large loads.
+- Kubernetes manifests and a separate worker deployment.
+- Archiving raw XML for replay.
+- A byte cap on upstream response bodies.
+- Query complexity scoring (the depth limit suffices for this schema).
+- Metrics (Prometheus) and tracing; today there are structured logs only.
+
+## AI usage
+
+The brief requires documenting AI usage.
+
+| Tool | Used for | How it was validated |
+|---|---|---|
+| Claude Code (Claude Opus 5.5) | Probing the NHTSA API, writing [ROADMAP.md](ROADMAP.md) (design and tradeoffs), and implementing phases 0–10 (scaffold, config, logging, health, transformation layer, NHTSA HTTP client, persistence, ingestion, GraphQL API, end-to-end tests, Docker, CI, docs) | `npm run verify` (typecheck, lint, format, unit + e2e tests, coverage gates); booted the built app and checked its logs; a live smoke run against NHTSA; review notes from the author go here |
+
+*Add: what you reviewed or changed yourself, and which decisions you made.*
+
+

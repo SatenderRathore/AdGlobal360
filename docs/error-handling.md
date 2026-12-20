@@ -1,6 +1,6 @@
 # Error handling
 
-This covers the parts that exist so far: the error types, the transformation errors, the NHTSA HTTP client and the database. Ingestion-level policy (the failure threshold, the circuit breaker, keeping the previous snapshot) arrives in phase 5 and will be added here. The full plan is in [ROADMAP.md §7](../ROADMAP.md#7-error-handling-strategy).
+This covers the error types, the transformation errors, the NHTSA HTTP client, the database, ingestion policy and GraphQL errors. The full plan is in [ROADMAP.md §7](../ROADMAP.md#7-error-handling-strategy).
 
 ## Principles
 
@@ -120,3 +120,15 @@ The connection pool connects lazily, with a 5 s connect timeout, and replaces br
 Every error gets `extensions.requestId` (the `x-request-id` header and the `requestId` in the logs), added by the observability plugin, so a client report finds its log lines. Nest's default resolver exception handler is replaced by a re-throwing filter, so each error is logged once, at the right level, rather than as a stack trace for every bad `first` argument.
 
 Order of checks for `triggerIngestion`: the API key first (an anonymous caller learns nothing about the feature flag), then the flag, then the lock. Without a configured `ADMIN_API_KEY` nobody is authenticated.
+
+## Ingestion policy
+
+Failures of single makes are expected at 12,500 calls; failures of the whole run must never damage served data. Details and the table of outcomes are in [ingestion-pipeline.md](ingestion-pipeline.md#policies).
+
+- Per-make failures are values (a `Result`), never exceptions, so one bad make cannot reject the batch.
+- `INGESTION_BREAKER_THRESHOLD` consecutive failures stop the run early.
+- Above `INGESTION_MAX_FAILURE_RATIO` the run is `FAILED` and nothing is written; at or under it the run commits as `PARTIAL` and failed makes keep their previous types.
+- A failed makes list, an empty one, or one under half the stored count fails the run.
+- The data and the run's final status commit in one transaction. If the lock was lost meanwhile (`IngestionLockLostError`), the transaction rolls back.
+- On shutdown the run is aborted, not committed, and marked `FAILED`.
+- Whatever fails, the previous snapshot keeps being served.
