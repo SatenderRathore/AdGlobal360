@@ -37,7 +37,8 @@
                   "express",
                   "undici",
                   "node:http",
-                  "node:https"
+                  "node:https",
+                  "**/generated/**"
                 ],
                 "message": "Domain and common code must stay framework- and IO-free (ports & adapters). Move this to infrastructure/ or presentation/."
               },
@@ -67,5 +68,5 @@
       }
     }
   ],
-  "ignorePatterns": ["dist", "coverage", "node_modules", "reports"]
+  "ignorePatterns": ["dist", "coverage", "node_modules", "reports", "src/generated"]
 }

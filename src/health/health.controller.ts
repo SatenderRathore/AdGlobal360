@@ -1,5 +1,6 @@
 import { Controller, Get } from '@nestjs/common';
 import { HealthCheck, HealthCheckService } from '@nestjs/terminus';
+import { DatabaseHealthIndicator } from './database.health.js';
 
 /**
  * Operational probes, deliberately outside the GraphQL API: orchestrators (Docker, Kubernetes)
@@ -7,7 +8,10 @@ import { HealthCheck, HealthCheckService } from '@nestjs/terminus';
  */
 @Controller()
 export class HealthController {
-  constructor(private readonly health: HealthCheckService) {}
+  constructor(
+    private readonly health: HealthCheckService,
+    private readonly database: DatabaseHealthIndicator,
+  ) {}
 
   /** Liveness: the process is up and serving HTTP. No dependency checks, so a database
    *  outage makes the service "not ready" but never triggers restart loops. */
@@ -17,10 +21,10 @@ export class HealthController {
     return this.health.check([]);
   }
 
-  /** Readiness: the service can serve traffic. Phase 4 adds the database check here. */
+  /** Readiness: the service can serve traffic, which needs the database (503 otherwise). */
   @Get('ready')
   @HealthCheck()
   readiness() {
-    return this.health.check([]);
+    return this.health.check([() => this.database.check()]);
   }
 }

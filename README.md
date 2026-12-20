@@ -2,12 +2,13 @@
 
 A backend service that pulls XML from the public [NHTSA vPIC API](https://vpic.nhtsa.dot.gov/api/), transforms it into one unified JSON structure, stores it in PostgreSQL and serves it through a single GraphQL endpoint.
 
-> **Status: phases 0–3 of [ROADMAP.md](ROADMAP.md) are complete.** These are in place, with tests:
+> **Status: phases 0–3 of [ROADMAP.md](ROADMAP.md) are complete, and phase 4 (persistence) is code complete.** These are in place, with tests:
 > - scaffolding, configuration, logging and health probes;
 > - the full XML → JSON transformation layer;
-> - the NHTSA HTTP client (timeouts, retries with jitter, bounded concurrency).
+> - the NHTSA HTTP client (timeouts, retries with jitter, bounded concurrency);
+> - the PostgreSQL schema, migrations and repository.
 >
-> Next: persistence (phase 4), ingestion (phase 5) and the GraphQL API (phase 6).
+> Next: the GraphQL API (phase 6). Ingestion (phase 5) is code complete; see below.
 
 ## Tech stack
 
@@ -16,26 +17,29 @@ A backend service that pulls XML from the public [NHTSA vPIC API](https://vpic.n
 | Runtime | Node.js 26 (LTS), ESM |
 | Framework | NestJS 12 |
 | Language | TypeScript 6.0, `strict` + `noUncheckedIndexedAccess` |
+| Database | PostgreSQL 17, Prisma 7.10 (driver adapter `@prisma/adapter-pg`) + raw SQL for bulk writes |
 | Validation | Zod 4 (configuration and upstream payloads) |
 | XML | fast-xml-parser 5 |
 | Logging | pino via nestjs-pino (JSON) |
-| Tests | Vitest 5 + supertest |
+| Tests | Vitest 5 + supertest + Testcontainers (real PostgreSQL) |
 | Lint / format | oxlint (type-aware) + Prettier |
 
 ## Quick start (local)
 
-Prerequisites: Node.js 26 (`nvm use`), and Docker for the database. The database isn't used yet; it arrives in phase 4.
+Prerequisites: Node.js 26 (`nvm use`), and Docker for the database.
 
 ```bash
 nvm use
-npm ci
+npm ci                          # also generates the Prisma client (postinstall)
 cp .env.example .env
 docker compose up -d postgres
+npm run db:deploy               # apply the migrations
 npm run start:dev
 ```
 
 ```bash
-curl -i localhost:3000/health   # {"status":"ok",...}
+curl -i localhost:3000/health   # liveness: {"status":"ok",...}
+curl -i localhost:3000/ready    # readiness: 200 with the database up, 503 without it
 ```
 
 ## Scripts
@@ -52,6 +56,9 @@ curl -i localhost:3000/health   # {"status":"ok",...}
 | `npm run test:ci` | Coverage + e2e with JUnit reports in `reports/` (used by CI) |
 | `npm run verify` | Everything CI checks, locally |
 | `npm run fixtures:capture` | Re-capture real NHTSA responses into `test/fixtures/nhtsa/` |
+| `npm run db:deploy` | Apply pending migrations (`prisma migrate deploy`) |
+| `npm run db:migrate` | Development: create a migration from `schema.prisma` changes and apply it |
+| `npm run db:generate` | Regenerate the Prisma client into `src/generated/prisma` (runs on `npm ci`) |
 
 ## Configuration
 
@@ -66,18 +73,24 @@ src/
 ├── config/                 # Zod schema, env-file loading, AppConfigService
 ├── common/                 # framework-free: error taxonomy, Result type
 ├── logging/                # pino options, request ids, lifecycle events
-├── health/                 # GET /health (liveness), GET /ready (readiness)
+├── database/               # PrismaService (pg pool), database error classification
+├── health/                 # GET /health (liveness), GET /ready (database check)
+├── generated/prisma/       # Prisma client (generated, gitignored)
 └── vehicles/
-    ├── vehicles.module.ts  # binds VEHICLE_SOURCE → NhtsaClient
+    ├── vehicles.module.ts  # binds VEHICLE_SOURCE → NhtsaClient, VEHICLE_REPOSITORY → Prisma
     ├── domain/             # pure logic (no Nest, no IO)
     │   ├── xml/xml-parser.ts   # step 1: XML → JSON
     │   ├── transform/          # step 2: JSON → validated domain objects; step 3: combine
-    │   └── ports/              # VehicleSourcePort: what ingestion needs from a data source
+    │   └── ports/              # VehicleSourcePort (data source), VehicleRepositoryPort (storage)
     ├── application/
     │   └── concurrency.ts      # mapWithConcurrency: bounded, ordered fan-out
     └── infrastructure/
         ├── http/               # fetchText (one GET + timeout), withRetry (full jitter, Retry-After)
-        └── nhtsa/              # NhtsaClient: implements VehicleSourcePort over HTTP
+        ├── nhtsa/              # NhtsaClient: implements VehicleSourcePort over HTTP
+        └── persistence/        # PrismaVehicleRepository: implements VehicleRepositoryPort
+prisma/
+├── schema.prisma           # data model: the source of truth, indexes included
+└── migrations/             # generated SQL, applied by `prisma migrate deploy`
 ```
 
 oxlint enforces these architecture rules in CI:
@@ -111,6 +124,48 @@ A full ingest makes about 12,500 HTTP calls, so the client is built to be polite
 - **Concurrency.** `mapWithConcurrency` keeps at most `INGESTION_CONCURRENCY` calls in flight (default 10) and returns results in input order.
 - **Measured live (2026-12-17):** 12,487 makes in 1.8 s; 50 makes' vehicle types in 4.5 s at concurrency 10, with no failures. That projects to about 19 minutes for a full run.
 
+## Data model
+
+```mermaid
+erDiagram
+  makes ||--o{ make_vehicle_types : has
+  vehicle_types ||--o{ make_vehicle_types : classifies
+  makes {
+    int id PK "NHTSA Make_ID"
+    text name "trigram-indexed for name search"
+    timestamptz vehicle_types_synced_at "last successful types fetch"
+    timestamptz updated_at
+  }
+  vehicle_types {
+    int id PK "NHTSA VehicleTypeId"
+    text name
+  }
+  make_vehicle_types {
+    int make_id PK "FK, cascade"
+    int vehicle_type_id PK "FK, restrict"
+  }
+  ingestion_runs {
+    uuid id PK
+    enum status "RUNNING, SUCCEEDED, PARTIAL, FAILED"
+    enum trigger "STARTUP, SCHEDULE, MANUAL, CLI"
+    timestamptz heartbeat_at "stale = abandoned lock"
+    int_array failed_make_ids
+  }
+```
+
+- **Normalized:** about 10 vehicle types are shared by about 12,500 makes, so the relationship is many-to-many.
+- **Natural keys:** NHTSA's own IDs are the primary keys, which makes upserts idempotent.
+- **The ingestion lock:** a partial unique index allows at most one `RUNNING` row in `ingestion_runs`, enforced atomically across replicas.
+- **Source of truth:** [`prisma/schema.prisma`](prisma/schema.prisma) declares everything, the trigram and partial indexes included.
+
+`PrismaVehicleRepository` writes a whole snapshot in **one transaction**, so readers see the old data or the new, never a mix:
+- **Set-based writes:** each step is one statement over `unnest(...)` arrays.
+- **Diffs only:** a re-run with unchanged data writes nothing.
+- **Failed makes keep their types:** a make whose vehicle types couldn't be fetched keeps the ones already stored.
+- **One commit for data and run:** the run's final status commits together with the data.
+
+Details and tradeoffs are in [ROADMAP.md](ROADMAP.md) §3 and D30–D35.
+
 ## Testing
 
 - **Unit** (`test/unit`) covers:
@@ -123,10 +178,12 @@ A full ingest makes about 12,500 HTTP calls, so the client is built to be polite
   Coverage gates are **100%** lines, branches, functions and statements for `src/vehicles/domain/**`, `src/vehicles/application/**` and `src/vehicles/infrastructure/{http,nhtsa}/**`.
 - **Real-data regression** (`test/unit/vehicles/domain/real-fixtures.spec.ts`): parses genuine captured payloads, including the full makes document (12,486 makes as of 2026-12-17, gzipped to 136 KB).
 - **e2e** (`test/integration`):
-  - boots the real application, checks the health probes and request-ID handling, and checks that the vehicle source is wired;
+  - boots the real application without a database: `/health` stays 200, `/ready` is 503 with no internals in the body;
+  - checks request-ID handling and that each port is wired to its adapter;
+  - runs the repository against a **real PostgreSQL 17** in Docker (Testcontainers), with the real migrations applied. This covers schema drift, the run lock (including 10 concurrent starts), stale-run recovery, diff writes, rollback, and a commit of all 12,486 real makes;
   - runs the real HTTP client against a local server, covering resets, bodies cut off mid-stream, timeouts, refused connections and `Retry-After`.
 
-No test calls the real NHTSA API. External XML is served from captured fixtures.
+No test calls the real NHTSA API. External XML is served from captured fixtures. The database suite needs Docker running locally; GitHub Actions runners have it.
 
 ## AI usage
 
@@ -134,6 +191,16 @@ The brief requires documenting AI usage. **Fill this in honestly before submitti
 
 | Tool | Used for | How it was validated |
 |---|---|---|
-| Claude Code (Claude Opus 5.5) | Probing the NHTSA API, writing [ROADMAP.md](ROADMAP.md) (design and tradeoffs), and implementing phases 0–3 (scaffold, config, logging, health, transformation layer, NHTSA HTTP client and their tests) | `npm run verify` (typecheck, lint, format, unit + e2e tests, coverage gates); booted the built app and checked its logs; a live smoke run against NHTSA; *add your own review notes here* |
+| Claude Code (Claude Opus 5.5) | Probing the NHTSA API, writing [ROADMAP.md](ROADMAP.md) (design and tradeoffs), and implementing phases 0–4 (scaffold, config, logging, health, transformation layer, NHTSA HTTP client, persistence and their tests) | `npm run verify` (typecheck, lint, format, unit + e2e tests, coverage gates); booted the built app and checked its logs; a live smoke run against NHTSA; *add your own review notes here* |
 
 *Add: what you reviewed or changed yourself, and which decisions you made.*
+
+## Running an ingestion
+
+```bash
+INGESTION_MAKES_LIMIT=200 npm run ingest   # builds, ingests the first 200 makes, exits
+```
+
+Exit codes: `0` data committed (`SUCCEEDED` or `PARTIAL`), `1` failed, `2` skipped because another run holds the lock. The server also ingests on boot when the stored snapshot is older than `INGESTION_STALE_AFTER_HOURS` (`FEATURE_INGEST_ON_STARTUP`), and on `INGESTION_CRON` when `FEATURE_SCHEDULED_INGESTION` is on.
+
+Policies, in order: a failed makes list, an empty one, or one under half the stored count fails the run; `INGESTION_BREAKER_THRESHOLD` consecutive failed makes stop it; above `INGESTION_MAX_FAILURE_RATIO` failed makes it fails; otherwise it commits (`PARTIAL` if any make failed, and those makes keep their previous types). A failed run never touches the served snapshot. `INGESTION_MAKES_LIMIT` is a dev shortcut: it makes the snapshot contain only those makes.

@@ -1,3 +1,11 @@
+export {
+  INGESTION_STATUSES,
+  INGESTION_TRIGGERS,
+  type IngestionRun,
+  type IngestionStatus,
+  type IngestionTrigger,
+  type RunSummary,
+} from './ingestion-run.js';
 export type { Make, ParseOutcome, RejectedRecord, UnifiedMake, VehicleType } from './models.js';
 export {
   combineMakesWithVehicleTypes,
@@ -12,3 +20,11 @@ export {
   VEHICLE_SOURCE,
   type VehicleSourcePort,
 } from './ports/vehicle-source.port.js';
+export {
+  type CommitOutcome,
+  type SnapshotWriteStats,
+  type StartRunResult,
+  type VehicleSnapshot,
+  VEHICLE_REPOSITORY,
+  type VehicleRepositoryPort,
+} from './ports/vehicle-repository.port.js';

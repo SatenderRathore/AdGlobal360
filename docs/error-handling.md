@@ -1,6 +1,6 @@
 # Error handling
 
-This covers the parts that exist so far: the error types, the transformation errors, and the NHTSA HTTP client. Ingestion-level policy (the failure threshold, the circuit breaker, keeping the previous snapshot) arrives in phase 5 and will be added here. The full plan is in [ROADMAP.md §7](../ROADMAP.md#7-error-handling-strategy).
+This covers the parts that exist so far: the error types, the transformation errors, the NHTSA HTTP client and the database. Ingestion-level policy (the failure threshold, the circuit breaker, keeping the previous snapshot) arrives in phase 5 and will be added here. The full plan is in [ROADMAP.md §7](../ROADMAP.md#7-error-handling-strategy).
 
 ## Principles
 
@@ -78,3 +78,31 @@ The final failure isn't logged by the client. The caller logs it once, with run 
 `test/integration/nhtsa-client.e2e-spec.ts` runs the real client (global fetch, real timers) against a local HTTP server. It checks resets, connections dropped halfway through the body, timeouts, refused connections, a 503 with `Retry-After` followed by success, and a 404 that isn't retried.
 
 One real-world case it exposed: with keep-alive, a pooled socket that the server had already closed fails with `UND_ERR_SOCKET` before the request reaches the server. Retrying connection errors covers it.
+
+## The database
+
+### `PersistenceError`
+
+Every repository method turns failures into `PersistenceError` (`code: PERSISTENCE_ERROR`) through `toPersistenceError`. `retryable` is true only when a repeat can succeed:
+
+| Signal | Retryable values |
+|---|---|
+| Prisma code | `P1001` unreachable, `P1002`/`P1008` timeouts, `P1017` connection closed, `P2024` pool timeout, `P2034` write conflict or deadlock, `P2037` too many connections |
+| Driver-adapter `kind` | `DatabaseNotReachable`, `ConnectionClosed`, `SocketTimeout`, `TooManyConnections`, `TransactionWriteConflict` |
+| SQLSTATE | class `08` (connection), `40001` (serialization), `40P01` (deadlock), `53300`, `57P01`–`57P03` (server shutting down or starting) |
+| node-postgres message | `Connection terminated…`, `timeout exceeded when trying to connect` (raised with no code at all) |
+
+Several signals are needed because, with Prisma 7's driver adapter, **raw queries report a database outage as the generic `P2010`**. Only model queries get `P1001`. The adapter `kind` is then the only clue. These shapes were probed against real failures and are pinned by unit tests.
+
+Constraint violations, invalid input and SQL errors are not retryable. The log context includes `operation`, `prismaCode`, `adapterKind` and `sqlState`.
+
+`IngestionLockLostError` (`INGESTION_LOCK_LOST`, not retryable) means the run was declared abandoned by another process before it could commit. The transaction rolls back and nothing is written.
+
+### Readiness
+
+- **`/health` (liveness)** has no dependencies, so a database outage never causes restart loops.
+- **`/ready` (readiness)** runs `SELECT 1` with a 1.5 s timeout and returns 503 while the database is down.
+
+The response body says only `"status": "down", "message": "Database unavailable"`. The classified error goes to the logs (`event: health.database_down`). Terminus' built-in Prisma indicator would have put the driver's error text (host, port, Prisma internals) in the public body.
+
+The connection pool connects lazily, with a 5 s connect timeout, and replaces broken connections on its own. A database outage therefore doesn't stop the service from starting, and recovery needs no restart.

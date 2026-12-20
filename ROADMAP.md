@@ -11,9 +11,11 @@
 | 1 Config + logging + health | ✅ done | Zod config validated before Nest boots, pino JSON logs, request ids, `/health`, `/ready`, shutdown timeout |
 | 2 Domain transforms | ✅ done | XML → JSON → Zod → unified structure; 100% coverage gate on `src/vehicles/domain/**` |
 | 3 NHTSA client | ✅ done | `VehicleSourcePort`, `NhtsaClient` (fetch + timeout + retry with full jitter and `Retry-After`), `mapWithConcurrency`; 100% coverage gates; real-socket tests; live smoke run |
-| 4–11 | ⏳ next | Persistence (phase 4): Prisma schema, migrations, bulk `unnest` upserts |
+| 4 Persistence | 🟡 code complete | Prisma 7 schema and migration, `PrismaService`, `PrismaVehicleRepository` (diff-based `unnest` writes, run lock, commit + finish in one transaction), `/ready` database check. Real-database suite written; **not yet run** (Docker Desktop paused) |
+| 5 Ingestion | 🟡 code complete | `IngestionService` (lock, heartbeat, bounded fan-out, circuit breaker, failure-ratio threshold, 50% shrink guard, shutdown abort), startup trigger with staleness check, flagged cron, `npm run ingest` CLI (exit 0 committed / 1 failed / 2 skipped). 100% coverage gate on `application/`. **Not yet run against a real database** (no Docker here): `INGESTION_MAKES_LIMIT=200 npm run ingest` still to be done |
+| 6–11 | ⏳ next | GraphQL API (phase 6) |
 
-**Deviations from the original plan, found while building** (explained in §13, D21–D29):
+**Deviations from the original plan, found while building** (explained in §13, D21–D35):
 - **Toolchain follows the NestJS 12 defaults.** NestJS 12 ships as ESM and its CLI generates **Vitest** and **oxlint**, so those replace Jest and ESLint (D21, D22).
 - **TypeScript is pinned to 6.0.x**, not 7: typescript-eslint and ts-jest don't support 7 yet (D23).
 - **Config is validated in `main.ts` without `@nestjs/config`**, so a bad config fails as one JSON log line (D24).
@@ -22,6 +24,10 @@
 - **Phase 3: the in-house retry and pool stay, for new reasons.** The project is ESM, so the original argument (p-limit/p-retry are ESM-only) no longer applies. `@nestjs/resilience` 1.0 was evaluated as the alternative (D26).
 - **The source port returns validated domain data, not XML** (D27). The client parses, so a different source can implement the same port.
 - **Live smoke run (2026-12-17):** the makes list took 1.8 s; 50 makes' vehicle types took 4.5 s at concurrency 10 with 0 failures and 0 retries. That is about 0.9 s per call, so a full run is about **19 min**.
+- **Phase 4: Prisma is pinned to 7.10.1.** npm's `latest` tag for the `prisma` CLI points to an 8.0 release candidate. Prisma 7 needs a driver adapter (`@prisma/adapter-pg`), a `prisma.config.ts`, and a generated client inside `src/` (D30).
+- **The trigram and partial indexes are declared in `schema.prisma`** (two preview features), not in hand-written SQL, so `migrate dev` can't drop them as drift (D31).
+- **Writes are diffs, and the run is finished in the same transaction as its data** (D32, D33).
+- **The built-in terminus Prisma check leaked the database host and Prisma internals in the public `/ready` body.** It is replaced by a sanitized indicator (D35).
 
 ---
 
@@ -175,8 +181,7 @@ flowchart LR
 │   │   │   │   ├── retry.ts            # backoff + full jitter, Retry-After budget
 │   │   │   │   └── retry-after.ts      # header parsing (seconds or HTTP-date)
 │   │   │   └── persistence/
-│   │   │       ├── prisma.service.ts
-│   │   │       └── prisma-vehicle.repository.ts
+│   │   │       └── prisma-vehicle.repository.ts   # VehicleRepositoryPort: unnest diffs, run lock
 │   │   ├── presentation/graphql/
 │   │   │   ├── types/                  # @ObjectType / @InputType DTOs
 │   │   │   ├── makes.resolver.ts
@@ -184,11 +189,16 @@ flowchart LR
 │   │   │   └── loaders.ts              # DataLoader factory
 │   │   ├── scheduling/ingestion.scheduler.ts
 │   │   └── vehicles.module.ts
-│   ├── health/health.controller.ts     # /health (liveness), /ready (DB)
+│   ├── database/
+│   │   ├── prisma.service.ts           # PrismaClient over a pg pool (driver adapter)
+│   │   └── persistence-errors.ts       # Prisma/pg errors → PersistenceError (retryable or not)
+│   ├── generated/prisma/               # `prisma generate` output (gitignored)
+│   ├── health/                         # /health (liveness), /ready (DB, sanitized)
 │   └── cli/ingest.ts                   # standalone: node dist/cli/ingest.js
 ├── prisma/
 │   ├── schema.prisma
-│   └── migrations/                     # incl. raw SQL for pg_trgm index
+│   └── migrations/                     # generated SQL, incl. pg_trgm and the partial lock index
+├── prisma.config.ts                    # Prisma 7 CLI config (schema, migrations, DATABASE_URL)
 ├── test/
 │   ├── fixtures/nhtsa/*.xml(.gz)       # real captured samples (scripts/capture-fixtures.sh)
 │   ├── unit/…                          # mirrors src/
@@ -289,13 +299,19 @@ model IngestionRun {
 }
 ```
 
-**Raw-SQL migration additions** (Prisma can't express these):
+**Plus two indexes and an extension:**
 ```sql
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
 CREATE INDEX makes_name_trgm_idx ON makes USING gin (name gin_trgm_ops);   -- fast ILIKE '%x%'
 CREATE UNIQUE INDEX ingestion_runs_single_running
   ON ingestion_runs (status) WHERE status = 'RUNNING';                       -- at most one run at a time
 ```
+
+**As implemented (phase 4), `prisma/schema.prisma` is the source of truth.** It differs from the sketch above in these ways:
+- **All three indexes and the extension are declared in the schema** (D31). The migration SQL above is generated from it.
+- **Timestamps are `timestamptz(3)`, and every default lives in the database** (`now()`, `gen_random_uuid()`). The bulk writes are raw SQL, which bypasses Prisma's client-side defaults, so there is no `@updatedAt`.
+- **`trigger` is an enum**, like `status`.
+- **The link to `vehicle_types` uses `ON DELETE RESTRICT`.** A type still linked to a make can't be deleted by accident; links to makes still cascade.
 
 Volume: about 12.5k makes, about 10 vehicle types, and roughly 15–20k join rows. Small, but designed so the same patterns hold at 100× that size.
 
@@ -339,7 +355,7 @@ sequenceDiagram
 
 | Step | Implementation notes |
 |---|---|
-| **Lock** | Insert a `RUNNING` row. The partial unique index makes it atomic across replicas, with no Redis needed. Stale-lock recovery: a run whose `heartbeat_at` is older than 2 min is marked `FAILED (abandoned)` before acquiring |
+| **Lock** | `INSERT … ON CONFLICT (status) WHERE status = 'RUNNING' DO NOTHING RETURNING …`. The partial unique index makes it atomic across replicas, with no Redis needed. Zero rows back means another run holds the lock, with no exception to parse. Stale-lock recovery: a run whose `heartbeat_at` is older than 2 min is marked `FAILED (abandoned)` before acquiring. Every lock timestamp uses the **database clock** (`now()`), so replicas with skewed clocks agree |
 | **Fetch makes** | Failure here is **fatal** for the run, since there's nothing to enrich. The API keeps serving the old snapshot |
 | **Parse (generic XML→JSON)** | `fast-xml-parser`: `ignoreAttributes: true`, `parseTagValue: false` (F5), `trimValues: true` (F6), entities on (F6), `isArray: (_, jpath) => ARRAY_PATHS.has(jpath)` with `Response.Results.AllVehicleMakes` and `Response.Results.VehicleTypesForMakeIds` (F3) |
 | **Validate & map (JSON→domain)** | Zod schemas are the anti-corruption layer. `Results` is `z.union([z.literal(''), z.object({...})])` and `''` becomes `[]` (F4). IDs pass `^\d+$` and are converted to `number`. An invalid record inside a valid document is **skipped and logged** (counted as `invalidRecords`); an invalid document is a `TransformationError` |
@@ -348,7 +364,7 @@ sequenceDiagram
 | **Circuit breaker** | If `INGESTION_BREAKER_THRESHOLD` (default 25) **consecutive** makes fail, abort: upstream is down, so don't fire 12k doomed requests |
 | **Combine** | Pure: `UnifiedMake[]` sorted by `makeId`; `vehicleTypes` deduped by `typeId` and sorted. Deterministic output, which makes for easy test assertions |
 | **Failure policy** | `failedRatio = failed / total`. Above `INGESTION_MAX_FAILURE_RATIO` (default 0.02): **FAILED**, nothing written. Otherwise commit and set **PARTIAL** if any failed. Failed makes keep their **previous** vehicle types (their join rows aren't touched) |
-| **Persist** | One interactive transaction (raise Prisma's default 5 s tx timeout to about 60 s). Bulk writes use `unnest` arrays, **2 bind params regardless of row count**, which avoids Postgres's 65,535-param limit:<br/>`INSERT INTO makes (id,name) SELECT * FROM unnest($1::int[], $2::text[]) ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name WHERE makes.name IS DISTINCT FROM EXCLUDED.name`<br/>then `DELETE FROM make_vehicle_types WHERE make_id = ANY($succeeded)`, re-insert pairs via `unnest`, and set `vehicle_types_synced_at`. Delete makes no longer upstream (guard: abort if the new list is under 50% of the current count; protects against a truncated upstream response) |
+| **Persist** | One interactive transaction (Prisma's default 5 s timeout raised to 60 s).<br/>It first locks the run row (`FOR UPDATE`) and aborts if the run is no longer RUNNING. Bulk writes then use `unnest` arrays, **a fixed handful of bind parameters regardless of row count**, which avoids Postgres's 65,535-parameter limit:<br/>`INSERT INTO makes (id,name) SELECT * FROM unnest($1::int[], $2::text[]) ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name WHERE makes.name IS DISTINCT FROM EXCLUDED.name`<br/>Every write is a **diff** (D33):<br/>• delete makes no longer upstream (their links cascade);<br/>• delete only the links that disappeared (`NOT EXISTS` against the new pairs);<br/>• insert new links (`ON CONFLICT DO NOTHING`);<br/>• set `vehicle_types_synced_at`;<br/>• **finish the run in the same transaction.**<br/>An empty makes list is refused outright. The 50% shrink guard (abort if the new list is under half the current count; protects against a truncated upstream response) belongs to the ingestion service (phase 5) |
 | **Shutdown** | An `AbortController` is wired to `onApplicationShutdown`: stop scheduling fetches, don't commit, mark the run `FAILED (shutdown)` |
 
 ### 4.3 Triggers
@@ -511,7 +527,8 @@ query { latestIngestionRun { status makesTotal makesSucceeded makesFailed starte
 | `AbortedError` (caller's `AbortSignal`, e.g. shutdown) | retry, pool, `fetchText` | ❌ | Stops retries, backoff waits and the fan-out at once | `info` (expected during shutdown) |
 | `XmlParseError` (malformed or truncated XML) | XML parser | ❌ | Makes list → FAILED; one make → failed make | `error` (with a truncated 200-char body sample) |
 | `TransformationError` (Zod issues) | Domain mappers | ❌ | Document level → failed; record level → skipped and counted | `error` / `warn` |
-| `PersistenceError` (constraint, connection) | Repository | ✅ once for connection/serialization errors | Transaction rolls back, the previous snapshot stays live, run FAILED | `error` |
+| `PersistenceError` (constraint, connection) | Repository (`toPersistenceError`) | ✅ for connection, pool, write-conflict/deadlock and server-restart errors, judged by Prisma code, driver-adapter `kind` and SQLSTATE (D34) | Transaction rolls back, the previous snapshot stays live, run FAILED | `error` |
+| `IngestionLockLostError` | Repository (`commitSnapshot`) | ❌ | Another process declared the run abandoned: nothing is written | `error` |
 | `IngestionAbortedError` (breaker, threshold, shutdown) | IngestionService | ❌ | Run FAILED with reason | `error` |
 | `ConfigValidationError` | Bootstrap | ❌ | Process exits with code 1 before listening | `fatal` |
 | Unknown / unexpected | anywhere | ❌ | GraphQL: masked `INTERNAL_SERVER_ERROR` + `requestId`. Process-level `unhandledRejection`/`uncaughtException` → log `fatal` then exit (let the orchestrator restart) | `fatal` / `error` |
@@ -615,7 +632,7 @@ Vertical slices, each with an exit criterion, one or more commits per phase (rev
 | 2 | ✅ **Domain transforms (TDD)** | XML parser config; Zod raw schemas; `parseMakes`, `parseVehicleTypes`, `combine`; error classes; `Result` type | 100% coverage on `domain/`; all F3–F7 edge cases have tests | 2 h |
 | 3 | ✅ **NHTSA client** | `VehicleSourcePort`; `NhtsaClient` with native fetch, timeout, `withRetry` (full jitter, Retry-After); `mapWithConcurrency` | Unit tests for retry/timeout/concurrency green | 2 h |
 | 4 | **Persistence** | Prisma schema + migration + raw-SQL migration (trgm, single-running index); `PrismaService`; repository with bulk `unnest` upserts in a transaction; run-tracking methods | Repository integration test against Testcontainers green | 2 h |
-| 5 | **Ingestion orchestration** | `IngestionService` (lock, heartbeat, fan-out, breaker, threshold, persist, status); triggers: startup (non-blocking, staleness check), CLI `npm run ingest`, cron (flagged) | `INGESTION_MAKES_LIMIT=200 npm run ingest` populates the DB; unit tests for every policy branch | 2.5 h |
+| 5 | ✅ **Ingestion orchestration** | `IngestionService` (lock, heartbeat, fan-out, breaker, threshold, persist, status); triggers: startup (non-blocking, staleness check), CLI `npm run ingest`, cron (flagged) | `INGESTION_MAKES_LIMIT=200 npm run ingest` populates the DB; unit tests for every policy branch | 2.5 h |
 | 6 | **GraphQL API** | Code-first types with descriptions; `makes` (keyset, filters, totalCount), `make`, `vehicleTypes`, `latestIngestionRun`; DataLoader; `triggerIngestion` (flag + API key guard); depth limit; `formatError`; emit `schema.gql` | All README example queries work; one SQL query per page for vehicleTypes (check with Prisma query logging) | 2.5 h |
 | 7 | **Integration tests** | MSW handlers serving fixtures; e2e: ingest → DB → GraphQL; idempotent re-run; failed run preserves data | `npm run test:e2e` green in CI | 2 h |
 | 8 | **Docker** | Multi-stage Dockerfile; `.dockerignore`; entrypoint with migrations; compose `app` service; healthcheck | Fresh clone, then `docker compose up --build` serves data | 1 h |
@@ -796,6 +813,46 @@ Format for each: **Decision**, then the alternatives considered, then why, then 
 - Statuses: 408, 429 and 5xx retry, except 501 and 505 ("will never work"). Other 4xx are the request's fault.
 - *Found while testing:* with keep-alive, a pooled socket the server had already closed failed with `UND_ERR_SOCKET` before the request reached the server. That's one more reason connection errors must be retried.
 - *Also:* the TypeScript target and lib moved from ES2023 to ES2024, which Node 26 fully supports. The tests use `Promise.withResolvers` to control interleavings deterministically.
+
+
+### Decisions made during implementation (phase 4)
+
+**D30: Prisma 7.10.1, pinned**
+- npm's `latest` tag for the `prisma` CLI is `8.0.0-rc.43`, a release candidate, while `@prisma/client`'s `latest` is 7.10.1. A submission shouldn't depend on an RC, so all three Prisma packages are pinned exactly (`--save-exact`).
+- **What Prisma 7 changes:**
+  - Queries run through a **driver adapter** (`@prisma/adapter-pg` over a `pg` pool); there's no Rust query engine.
+  - The database URL lives in `prisma.config.ts`, and Prisma no longer reads `.env` itself.
+  - The client is generated into `src/generated/prisma` (gitignored, regenerated by `postinstall`).
+- **Install scripts are an explicit, pinned policy** (`allowScripts` in `package.json`): Prisma's engine download is allowed; the optional native builds pulled in by Testcontainers are denied.
+
+**D31: Indexes in the schema, not hand-written SQL**
+- *Alternative:* the original plan's raw-SQL migration for `pg_trgm` and the partial unique index.
+- *Why:* an index Prisma doesn't know about counts as drift, and the next `prisma migrate dev` would generate a migration that drops it: the lock index would silently disappear. Declaring them (`@@index(type: Gin, ops: raw("gin_trgm_ops"))`, `@@unique(where: raw(...))`, `extensions = [pg_trgm]`) keeps the schema the single source of truth.
+- *Cost:* two preview features (`partialIndexes`, `postgresqlExtensions`). They affect migrations only, and the integration suite checks for drift (`prisma migrate diff --exit-code` against the migrated database).
+
+**D32: The lock, the clock and the commit**
+- **The lock:** `INSERT … ON CONFLICT (status) WHERE status = 'RUNNING' DO NOTHING`. "Lock held" is zero rows back, not an exception to parse.
+- **The clock:** heartbeats and staleness are computed with the database's `now()`, never an app server's clock. Lock correctness shouldn't depend on replicas' clocks agreeing.
+- **The commit:** `commitSnapshot` locks the run row (`FOR UPDATE`) before writing and finishes the run in the same transaction. A recorded SUCCEEDED always has its data, and a run declared abandoned by another replica can't commit late.
+
+**D33: Diff writes, not delete-and-reinsert**
+- *Alternative:* the original plan's "delete the succeeded makes' links, re-insert them all".
+- *Why:* `IS DISTINCT FROM`, `ON CONFLICT DO NOTHING` and `NOT EXISTS` touch only rows that changed. A daily re-run with unchanged upstream data writes no makes, types or links, which means less WAL, no table bloat and fewer dead tuples. The returned stats (`makesInserted`, `makesRenamed`, `linksAdded`, …) say exactly what changed, which makes for meaningful run logs.
+- *Also:* vehicle types are never deleted (reference data; makes that failed this run may still point to them), and an empty makes list is refused because it would delete every make.
+
+**D34: Classify database errors on every signal there is**
+- *Found by probing:* with the driver adapter, **raw queries report a database outage as the generic `P2010` ("Raw query failed")**. Only model queries get `P1001`/`P1017`. A pool connect timeout is a plain `Error` with no code at all.
+- So `toPersistenceError` decides `retryable` from four signals:
+  - the Prisma code;
+  - the driver-adapter `kind` (`DatabaseNotReachable`, `ConnectionClosed`, …);
+  - the SQLSTATE (class 08, 40001, 40P01, 57P0x);
+  - node-postgres's code-less connection messages.
+- Each shape observed is pinned by a unit test.
+
+**D35: Readiness without leaking internals**
+- *Found:* terminus' built-in `PrismaHealthIndicator` returns the driver's error text in the public `/ready` body: the database host and port, plus Prisma's invocation trace.
+- `DatabaseHealthIndicator` returns only `status: "down"`, logs the classified error, and has a 1.5 s timeout.
+- The pool connects lazily with a 5 s connect timeout. A database outage never stops the process from booting; `/health` stays 200 and `/ready` turns 503.
 
 ---
 

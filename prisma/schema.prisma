@@ -1,0 +1,95 @@
+// Data model: ROADMAP §3. The bulk writes are raw SQL (unnest), so every default the
+// application relies on lives in the database (DEFAULT now()), not in the Prisma client.
+//
+// Everything, including the trigram and partial indexes, is declared here rather than in
+// hand-written SQL: an index Prisma doesn't know about is "drift", and `migrate dev` would drop it.
+// That needs two preview features (they only affect migrations, not the generated client).
+
+generator client {
+  provider            = "prisma-client"
+  output              = "../src/generated/prisma"
+  moduleFormat        = "esm"
+  importFileExtension = "js"
+  previewFeatures     = ["partialIndexes", "postgresqlExtensions"]
+}
+
+datasource db {
+  provider   = "postgresql"
+  extensions = [pg_trgm]
+}
+
+/// A vehicle make, keyed by NHTSA's Make_ID.
+model Make {
+  /// NHTSA Make_ID (natural key: stable upstream, so upserts are idempotent).
+  id                   Int               @id
+  name                 String
+  /// When this make's vehicle types were last fetched successfully. Null: never.
+  vehicleTypesSyncedAt DateTime?         @map("vehicle_types_synced_at") @db.Timestamptz(3)
+  /// Last time the name changed (or the row was created).
+  updatedAt            DateTime          @default(now()) @map("updated_at") @db.Timestamptz(3)
+  vehicleTypes         MakeVehicleType[]
+
+  /// Trigram index: makes ILIKE '%ford%' (GraphQL name search) without a sequential scan.
+  @@index([name(ops: raw("gin_trgm_ops"))], type: Gin, map: "makes_name_trgm_idx")
+  @@map("makes")
+}
+
+/// A vehicle type (about 10 exist), shared by many makes.
+model VehicleType {
+  /// NHTSA VehicleTypeId.
+  id    Int               @id
+  name  String
+  makes MakeVehicleType[]
+
+  @@map("vehicle_types")
+}
+
+/// Which vehicle types a make produces (many-to-many).
+model MakeVehicleType {
+  makeId        Int         @map("make_id")
+  vehicleTypeId Int         @map("vehicle_type_id")
+  make          Make        @relation(fields: [makeId], references: [id], onDelete: Cascade)
+  /// Restrict: a type still linked to a make can't be deleted by accident.
+  vehicleType   VehicleType @relation(fields: [vehicleTypeId], references: [id], onDelete: Restrict)
+
+  @@id([makeId, vehicleTypeId])
+  /// "Makes of type X" (the primary key already serves "types of make Y").
+  @@index([vehicleTypeId])
+  @@map("make_vehicle_types")
+}
+
+enum IngestionStatus {
+  RUNNING
+  SUCCEEDED
+  PARTIAL
+  FAILED
+}
+
+enum IngestionTrigger {
+  STARTUP
+  SCHEDULE
+  MANUAL
+  CLI
+}
+
+/// One ingestion attempt. A partial unique index (see the migration) allows at most one RUNNING
+/// row, which makes this table the cross-replica ingestion lock.
+model IngestionRun {
+  id             String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  status         IngestionStatus
+  trigger        IngestionTrigger
+  startedAt      DateTime         @default(now()) @map("started_at") @db.Timestamptz(3)
+  /// Refreshed while the run is alive; a RUNNING row with an old heartbeat is an abandoned lock.
+  heartbeatAt    DateTime         @default(now()) @map("heartbeat_at") @db.Timestamptz(3)
+  finishedAt     DateTime?        @map("finished_at") @db.Timestamptz(3)
+  makesTotal     Int?             @map("makes_total")
+  makesSucceeded Int?             @map("makes_succeeded")
+  makesFailed    Int?             @map("makes_failed")
+  failedMakeIds  Int[]            @default([]) @map("failed_make_ids")
+  errorMessage   String?          @map("error_message")
+
+  /// The ingestion lock: at most one RUNNING row, enforced atomically across replicas.
+  @@unique([status], map: "ingestion_runs_single_running", where: raw("status = 'RUNNING'"))
+  @@index([startedAt(sort: Desc)])
+  @@map("ingestion_runs")
+}

@@ -5,3 +5,5 @@ reports
 package-lock.json
 test/fixtures
 *.md
+src/generated
+prisma/migrations

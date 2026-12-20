@@ -7,5 +7,6 @@ export {
   isRetryableStatus,
 } from './http-status.error.js';
 export { NetworkError, type NetworkFailureKind } from './network.error.js';
+export { IngestionLockLostError, PersistenceError } from './persistence.error.js';
 export { TransformationError } from './transformation.error.js';
 export { BODY_SAMPLE_LENGTH, XmlParseError } from './xml-parse.error.js';

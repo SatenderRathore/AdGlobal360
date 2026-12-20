@@ -50,8 +50,8 @@ Defaults are shown as `base` (also the production value), with per-environment o
 
 | Variable | Default | Valid values | Description |
 |---|---|---|---|
-| `DATABASE_URL` | **required** | `postgres://…` or `postgresql://…` | PostgreSQL connection URL |
-| `DATABASE_POOL_SIZE` | `10` | 1–100 | Connection pool size |
+| `DATABASE_URL` | **required** | `postgres://…` or `postgresql://…` | PostgreSQL connection URL. Also read by the Prisma CLI (`prisma.config.ts`) for migrations |
+| `DATABASE_POOL_SIZE` | `10` | 1–100 | Maximum connections in the `pg` pool. New connections time out after 5 s, and idle ones close after 30 s |
 
 ### External API (NHTSA vPIC)
 
