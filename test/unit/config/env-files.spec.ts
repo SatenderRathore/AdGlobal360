@@ -61,7 +61,7 @@ describe('loadConfigFromEnvironment', () => {
     expect(config.log.level).toBe('error'); // real env beats .env.development
     expect(config.http.port).toBe(4000); // .env.development beats .env
     expect(config.database.url).toBe(DATABASE_URL); // from .env
-    expect(config.ingestion.concurrency).toBe(10); // default
+    expect(config.ingestion.concurrency).toBe(3); // default
   });
 
   it('selects files from the real NODE_ENV', () => {

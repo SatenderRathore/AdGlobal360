@@ -58,7 +58,7 @@ describe('loadConfig', () => {
         retryMaxDelayMs: 8_000,
       });
       expect(config.ingestion).toEqual({
-        concurrency: 10,
+        concurrency: 3,
         maxFailureRatio: 0.02,
         breakerThreshold: 25,
         makesLimit: 0,

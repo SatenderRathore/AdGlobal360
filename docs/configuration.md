@@ -74,7 +74,7 @@ Defaults are shown as `base` (also the production value), with per-environment o
 
 | Variable | Default | Valid values | Description |
 |---|---|---|---|
-| `INGESTION_CONCURRENCY` | `10` | 1–50 | Maximum vehicle-type requests in flight. Be polite to the public API; keep it at 20 or below |
+| `INGESTION_CONCURRENCY` | `3` | 1–50 | Maximum vehicle-type requests in flight. vPIC blocked a sustained 13 requests/s (concurrency 10) with `403`; 3 gives about 4 requests/s |
 | `INGESTION_MAX_FAILURE_RATIO` | `0.02` | 0–1 | Above this share of failed makes, the run fails and nothing is written |
 | `INGESTION_BREAKER_THRESHOLD` | `25` | ≥ 1 | Consecutive failures that abort a run (upstream is down) |
 | `INGESTION_MAKES_LIMIT` | `0` | ≥ 0 | Ingest only the first N makes (`0` = all). Handy for local runs |

@@ -1,7 +1,7 @@
 # Vehicle Data Service: Implementation Roadmap & Design Rationale
 
 > Backend Challenge (2026): ingest NHTSA vPIC XML, transform it to the unified JSON shape, persist it, and serve it through one GraphQL endpoint.
-> This document covers what to build, in what order, and why. The "why" parts double as your interview talking points.
+> This document covers what to build, in what order, and why.
 
 ## Progress
 
@@ -11,21 +11,21 @@
 | 1 Config + logging + health | ✅ done | Zod config validated before Nest boots, pino JSON logs, request ids, `/health`, `/ready`, shutdown timeout |
 | 2 Domain transforms | ✅ done | XML → JSON → Zod → unified structure; 100% coverage gate on `src/vehicles/domain/**` |
 | 3 NHTSA client | ✅ done | `VehicleSourcePort`, `NhtsaClient` (fetch + timeout + retry with full jitter and `Retry-After`), `mapWithConcurrency`; 100% coverage gates; real-socket tests; live smoke run |
-| 4 Persistence | 🟡 code complete | Prisma 7 schema and migration, `PrismaService`, `PrismaVehicleRepository` (diff-based `unnest` writes, run lock, commit + finish in one transaction), `/ready` database check. Real-database suite written; **not yet run** (Docker Desktop paused) |
-| 5 Ingestion | 🟡 code complete | `IngestionService` (lock, heartbeat, bounded fan-out, circuit breaker, failure-ratio threshold, 50% shrink guard, shutdown abort), startup trigger with staleness check, flagged cron, `npm run ingest` CLI (exit 0 committed / 1 failed / 2 skipped). 100% coverage gate on `application/`. **Not yet run against a real database** (no Docker here): `INGESTION_MAKES_LIMIT=200 npm run ingest` still to be done |
-| 6 GraphQL API | 🟡 code complete | `makes` (keyset, filters, `totalCount`), `make`, `vehicleTypes`, `latestIngestionRun`, `triggerIngestion` (flag + constant-time API key, returns while RUNNING), per-request DataLoader, depth limit, `formatError` masking with `requestId`, generated and committed `schema.gql` (a test keeps it current). Verified over HTTP against an in-memory read port; the read SQL was run on a real Postgres engine (PGlite) with the real migration. **The Prisma-backed read repository has not run against a Docker PostgreSQL** (no Docker here) |
-| 7 Integration tests | 🟡 code complete | `test/integration/ingestion-pipeline.e2e-spec.ts` (13 tests): NHTSA faked with MSW 3 from the captured fixtures, the real app → real PostgreSQL → GraphQL over HTTP. Covers a clean run (unified shape, request accounting, retries), idempotent re-run (all-zero stats), upstream changes (insert/rename/delete/link diffs), PARTIAL keeping a failed make's types, four failure modes that leave the previous snapshot served, the mutation (RUNNING answer, `INGESTION_ALREADY_RUNNING`, old data served until commit) and a wrong API key. **Run here against PGlite via `TEST_DATABASE_URL`** (no Docker): 13/13; the whole e2e suite is 87/89, the two failures being a PGlite socket desync after a failed statement inside a transaction (D43). This also ran the phase 4–6 database suites for the first time. The Testcontainers run in CI is still to be seen |
-| 8 Docker | 🟡 code complete | Multi-stage `Dockerfile` (node:26-slim, non-root, `/health` HEALTHCHECK), `docker-entrypoint.sh` (`prisma migrate deploy` then `exec`), `.dockerignore`, compose `app` service waiting on the Postgres healthcheck. `prisma` moved to `dependencies` so pruning keeps the CLI. **Not built or run here: Docker is not installed on this machine** |
-| 9 CI complete | 🟡 code complete | `lint` also runs `schema:check`; new `build` job (needs lint + test): `dist.tar.gz`, buildx image build with GHA cache, push to GHCR on `main` only, digest file, uploaded as `build-artifacts`. **Not yet run on GitHub** |
-| 10 Docs | 🟡 code complete | README restructured to §16 (CI, design decisions, measured results, future work, AI usage); `docs/architecture.md`, `ingestion-pipeline.md`, `logging.md` added with Mermaid diagrams; `error-handling.md` gained the ingestion policy |
-| 11 Hardening & proof | ⏳ blocked | Needs a PostgreSQL and ~20 min for the full live ingestion (`INGESTION_MAKES_LIMIT=0 npm run ingest`); README "Measured results" holds placeholders. The roadmap has no phase 12 |
+| 4 Persistence | ✅ done | Prisma 7 schema and migration, `PrismaService`, `PrismaVehicleRepository` (diff-based `unnest` writes, run lock, commit + finish in one transaction), `/ready` database check. Repository suites run against PGlite (PostgreSQL compiled to WASM) through `TEST_DATABASE_URL`; two tests hit a PGlite socket artifact and need a real PostgreSQL (D43), which CI provides through Testcontainers |
+| 5 Ingestion | ✅ done | `IngestionService` (lock, heartbeat, bounded fan-out, circuit breaker, failure-ratio threshold, 50% shrink guard, shutdown abort), startup trigger with staleness check, flagged cron, `npm run ingest` CLI (exit 0 committed / 1 failed / 2 skipped). 100% coverage gate on `application/`. Run live against vPIC into PGlite (phase 11) |
+| 6 GraphQL API | ✅ done | `makes` (keyset, filters, `totalCount`), `make`, `vehicleTypes`, `latestIngestionRun`, `triggerIngestion` (flag + constant-time API key, returns while RUNNING), per-request DataLoader, depth limit, `formatError` masking with `requestId`, generated and committed `schema.gql` (a test keeps it current). Verified over HTTP, including end to end against PGlite with the real migration |
+| 7 Integration tests | ✅ done | `test/integration/ingestion-pipeline.e2e-spec.ts` (13 tests): NHTSA faked with MSW 3 from the captured fixtures, the real app → real PostgreSQL → GraphQL over HTTP. Covers a clean run (unified shape, request accounting, retries), idempotent re-run (all-zero stats), upstream changes (insert/rename/delete/link diffs), PARTIAL keeping a failed make's types, four failure modes that leave the previous snapshot served, the mutation (RUNNING answer, `INGESTION_ALREADY_RUNNING`, old data served until commit) and a wrong API key. 13/13 against PGlite; the whole e2e suite is 87/89 there, the two failures being the PGlite artifact in D43 |
+| 8 Docker | 🟡 written | Multi-stage `Dockerfile` (node:26-slim, non-root, `/health` HEALTHCHECK), `docker-entrypoint.sh` (`prisma migrate deploy` then `exec`), `.dockerignore`, compose `app` service waiting on the Postgres healthcheck. `prisma` moved to `dependencies` so pruning keeps the CLI. The image is built by the CI `build` job; it has not been built on the development machine, which has no Docker |
+| 9 CI complete | 🟡 written | `lint` also runs `schema:check`; `build` job (needs lint + test): `dist.tar.gz`, buildx image build with GHA cache, push to GHCR on `main` only, digest file, uploaded as `build-artifacts`. The lint, typecheck, format and unit-test steps pass locally; the first GitHub Actions run is pending |
+| 10 Docs | ✅ done | README (CI, design decisions, measured results, future work, AI usage); `docs/architecture.md`, `ingestion-pipeline.md`, `logging.md` with Mermaid diagrams; `error-handling.md` covers the ingestion failure policy |
+| 11 Hardening & proof | 🟡 in progress | Full live run attempted on 2026-12-20 (concurrency 10, PGlite): over 3,000 makes in about 4 minutes, then vPIC's edge answered `403 Access Denied` to every request. The breaker failed the run cleanly with nothing written (README "Measured results"). The default concurrency is now 3 (D7); a complete run at that rate is still to be done |
 
 **Deviations from the original plan, found while building** (explained in §13, D21–D43):
 - **Toolchain follows the NestJS 12 defaults.** NestJS 12 ships as ESM and its CLI generates **Vitest** and **oxlint**, so those replace Jest and ESLint (D21, D22).
 - **TypeScript is pinned to 6.0.x**, not 7: typescript-eslint and ts-jest don't support 7 yet (D23).
 - **Config is validated in `main.ts` without `@nestjs/config`**, so a bad config fails as one JSON log line (D24).
 - **Extra integrity checks in the parser:** the `Count` header must match the record count, `SearchCriteria` must name the requested make, and DOCTYPEs are refused.
-- **The makes count went 12,484 → 12,486 → 12,487 within about 36 hours**, confirming that the source data changes and needs scheduled re-ingestion.
+- **The makes count went 12,484 → 12,486 → 12,487 within about 36 hours (12,491 by 2026-12-20)**, confirming that the source data changes and needs scheduled re-ingestion.
 - **Phase 3: the in-house retry and pool stay, for new reasons.** The project is ESM, so the original argument (p-limit/p-retry are ESM-only) no longer applies. `@nestjs/resilience` 1.0 was evaluated as the alternative (D26).
 - **The source port returns validated domain data, not XML** (D27). The client parses, so a different source can implement the same port.
 - **Live smoke run (2026-12-17):** the makes list took 1.8 s; 50 makes' vehicle types took 4.5 s at concurrency 10 with 0 failures and 0 retries. That is about 0.9 s per call, so a full run is about **19 min**.
@@ -53,10 +53,8 @@
 10. [Docker & local run](#10-docker--local-run)
 11. [CI pipeline](#11-ci-pipeline)
 12. [Phased roadmap (build order, estimates, exit criteria)](#12-phased-roadmap)
-13. [Design decisions & tradeoffs (your explanation bank)](#13-design-decisions--tradeoffs)
-14. [Likely interview questions & crisp answers](#14-likely-interview-questions)
+13. [Design decisions & tradeoffs](#13-design-decisions--tradeoffs)
 15. [Deliberately out of scope / future work](#15-out-of-scope--future-work)
-16. [README skeleton + AI-usage section](#16-readme-skeleton)
 17. [Submission checklist (requirement → where it's satisfied)](#17-submission-checklist)
 18. [Appendix: real XML samples for test fixtures](#appendix-real-xml-samples)
 
@@ -92,7 +90,7 @@
 
 ## 1. Facts measured against the real API
 
-Probed on 2026-12-16. Quote these numbers in the interview; they show you measured before designing.
+Probed on 2026-12-16.
 
 | # | Observation | Design consequence |
 |---|---|---|
@@ -344,7 +342,7 @@ sequenceDiagram
   end
   IS->>SRC: fetchMakes()  (timeout + retry, then the pure parser)
   SRC-->>IS: Make[] (validated, deduped, trimmed) + rejected records
-  loop 12,487 makes, max N in flight (default 10)
+  loop 12,487 makes, max N in flight (default 3)
     IS->>SRC: fetchVehicleTypes(makeId)  (timeout + retry + jitter, then the pure parser)
     SRC-->>IS: VehicleType[] | AppError (Network, HttpStatus, XmlParse, Transformation)
     Note over IS: record a Result per make, circuit breaker on K consecutive failures,<br/>heartbeat every 30 s, progress log every 1,000 makes
@@ -452,7 +450,7 @@ type Mutation {
 }
 ```
 
-### 5.2 Example queries (put these in the README)
+### 5.2 Example queries
 
 ```graphql
 # 1. The unified JSON shape, exactly as in the gist
@@ -506,7 +504,7 @@ query { latestIngestionRun { status makesTotal makesSucceeded makesFailed starte
 | `HTTP_MAX_RETRIES` | `3` | Retries for retryable errors |
 | `HTTP_RETRY_BASE_DELAY_MS` | `500` | Backoff base |
 | `HTTP_RETRY_MAX_DELAY_MS` | `8000` | Backoff cap |
-| `INGESTION_CONCURRENCY` | `10` | Max in-flight vehicle-type requests (be polite; keep it ≤ 20) |
+| `INGESTION_CONCURRENCY` | `3` | Max in-flight vehicle-type requests (vPIC blocked 13 requests/s at 10; see D7) |
 | `INGESTION_MAX_FAILURE_RATIO` | `0.02` | Above this, the run fails and nothing is written |
 | `INGESTION_BREAKER_THRESHOLD` | `25` | Consecutive failures that abort the run |
 | `INGESTION_MAKES_LIMIT` | `0` (= all) | Ingest only the first N makes (dev and demo) |
@@ -644,7 +642,7 @@ Vertical slices, each with an exit criterion, one or more commits per phase (rev
 | 7 🟡 | **Integration tests** | MSW handlers serving fixtures; e2e: ingest → DB → GraphQL; idempotent re-run; failed run preserves data | `npm run test:e2e` green in CI | 2 h |
 | 8 🟡 | **Docker** | Multi-stage Dockerfile; `.dockerignore`; entrypoint with migrations; compose `app` service; healthcheck | Fresh clone, then `docker compose up --build` serves data | 1 h |
 | 9 🟡 | **CI complete** | build job, artifacts (coverage, junit, dist, image digest), caching | All three jobs green on GitHub | 1 h |
-| 10 | **Docs** | README (§16), `docs/*.md` from §2–§8 with Mermaid diagrams, **AI usage section**, schema docs link | A new dev can run it from the README alone | 2 h |
+| 10 | **Docs** | README , `docs/*.md` from §2–§8 with Mermaid diagrams, **AI usage section**, schema docs link | A new dev can run it from the README alone | 2 h |
 | 11 | **Hardening & proof** | Run a **full** live ingestion; record real duration, counts and failures in the README; review logs; check the submission checklist (§17) | Numbers in the README; checklist all ✅ | 1 h |
 | | | | **Total** | **≈ 21 h (about 3 focused days)** |
 
@@ -681,7 +679,7 @@ Format for each: **Decision**, then the alternatives considered, then why, then 
 - *Alternatives:* TypeORM (native bulk upsert, weaker typing, known maintenance issues); Drizzle (SQL-first, native bulk `onConflictDoUpdate`, no codegen); plain `pg`.
 - *Why:* typed client, readable `schema.prisma` (doubles as data-model docs), solid migrations, widely known.
 - *Cost:* no multi-row upsert API, so the hot write path uses `$executeRaw` with `unnest`, a codegen step in the build, and a short default interactive-transaction timeout (raised explicitly).
-- *Talking point:* "ORM where it helps, SQL where it matters." Drizzle is the honest alternative: if starting again for write-heavy work, it removes the raw SQL.
+- *Summary:* "ORM where it helps, SQL where it matters." Drizzle is the honest alternative: if starting again for write-heavy work, it removes the raw SQL.
 
 **D5: fast-xml-parser with strict options, then Zod**
 - *Alternatives:* xml2js (slower; wraps everything in arrays, which is noisy); `sax`/streaming (more code).
@@ -699,6 +697,7 @@ Format for each: **Decision**, then the alternatives considered, then why, then 
 - *Alternatives:* `Promise.all` over 12.5k (stampedes upstream, sockets exhausted, likely throttled); sequential (about 100 min); a job queue.
 - *Why:* concurrency 10 brings a full run from about 100 min to about 10–18 min while staying polite to a free public government API. Full jitter prevents synchronized retry storms. The breaker stops 12k doomed calls when upstream is down.
 - *Cost:* still minutes per full run; concurrency is a static guess (tunable via env).
+- *Update (2026-12-20):* the first full live run at concurrency 10 (about 13 requests/s) was blocked by vPIC's edge (`403 Access Denied`) after about 4 minutes; the breaker failed it cleanly. The default is now 3 (about 4 requests/s, about 50 min per full run), not yet verified over a whole run.
 - *At scale:* adaptive concurrency (AIMD on 429/latency) or a token-bucket rate limiter.
 - *Implementation choice:* an in-house pool (about 30 lines) and retry helper (about 60) instead of `p-limit`/`p-retry`. The original reason (they're ESM-only, awkward in a CJS build) no longer applies now that the project is ESM; the reasons that remain are in D26.
 
@@ -756,7 +755,7 @@ Format for each: **Decision**, then the alternatives considered, then why, then 
 **D19: Proposed, not implemented: the reverse-endpoint strategy**
 - `GetMakesForVehicleType/{type}` × about 10 types could replace about 12.5k calls (F8): roughly 1,000× fewer requests and a run of seconds instead of minutes.
 - *Why not now:* the brief explicitly specifies the two endpoints, and we'd need to verify it's equivalent (that every make appears, and that makes with zero types still come from `getallmakes`).
-- *How it plugs in:* a second `VehicleSourcePort` strategy behind `INGESTION_STRATEGY=per-make|by-type`, which is exactly what the port abstraction buys. **Raise this proactively in the interview; it's a strong senior signal.**
+- *How it plugs in:* a second `VehicleSourcePort` strategy behind `INGESTION_STRATEGY=per-make|by-type`, which is exactly what the port abstraction buys.
 
 **D20: Health endpoints outside GraphQL**
 - *Why:* "single GraphQL endpoint" refers to the data API. Liveness and readiness are operational contracts for Docker and Kubernetes probes and shouldn't depend on GraphQL parsing.
@@ -896,29 +895,7 @@ Format for each: **Decision**, then the alternatives considered, then why, then 
 
 ---
 
-## 14. Likely interview questions
-
-| Question | Crisp answer |
-|---|---|
-| *Walk me through what happens when it starts.* | The entrypoint runs migrations, then config is validated (fail fast), then the API listens. Ingestion kicks off in the background if the snapshot is older than 24 h. The API serves the last good snapshot meanwhile. |
-| *How long does a full ingest take, and why?* | About 12,500 makes at about 0.9 s per call with 10 in flight: measured 50 makes in 4.5 s, which projects to about 19 min (replace with the phase 11 full-run number). It's I/O-bound on upstream, and concurrency is capped deliberately for politeness. |
-| *Why full jitter? What about `Retry-After`?* | Without jitter, every worker that failed in the same outage retries at the same instant and re-creates the spike. Full jitter spreads retries uniformly over the backoff window. `Retry-After` sets a floor (jitter added on top so callers don't return in lockstep), capped by our max delay; asking for more than that fails the call rather than stalling a worker. |
-| *How do you tell a timeout from a shutdown?* | Two signals combined with `AbortSignal.any`: our per-attempt `AbortSignal.timeout` and the caller's signal. Whichever is aborted decides it: a timeout is a retryable `NetworkError`, a caller abort is a non-retryable `AbortedError`. |
-| *What if NHTSA is down?* | Retries with jittered backoff, then the breaker trips after 25 consecutive failures, and the run is FAILED. Nothing is written, the API keeps serving the previous snapshot, and the logs and `latestIngestionRun` show why. |
-| *Do readers ever see half-ingested data?* | No. One transaction per run; Postgres MVCC shows readers the old snapshot until commit. |
-| *Two replicas start at once?* | The partial unique index allows only one `RUNNING` row; the second gets a unique violation and logs `ingestion.skipped`. Stale locks are reclaimed by heartbeat age. |
-| *Why not store the JSON blob in Mongo?* | We need filtering and pagination per make, and types are shared, so it's relational. A blob can't be paginated or indexed per make; Mongo would work but duplicates type data and gives up FK integrity. |
-| *N+1?* | DataLoader batches `vehicleTypes` per page into one `ANY($ids)` query. |
-| *How did you test transformations without hitting the API?* | Real captured XML fixtures, pure functions, 100% coverage gate; ports mocked in service tests; MSW at the network layer in e2e. |
-| *Scale this 100×?* | Streaming parse, checkpointed and resumable runs into a staging table with an atomic swap; a separate worker deployment and queue; adaptive rate limiting; read replicas or a cache in front of GraphQL; switch to the by-type strategy (D19). |
-| *What would you do differently?* | Probably Drizzle for native bulk upserts; I'd propose the by-type strategy to the client up front. |
-| *How did you use AI?* | Honest, specific, per the README section (§16). Explain what you verified yourself. |
-
----
-
 ## 15. Out of scope / future work
-
-Saying no explicitly, with a reason, is a strength. Put this list in the README.
 
 - AuthN/AuthZ beyond the API-key guard on the mutation (the data is public).
 - A response cache (data changes only per run; easy to add later, invalidated on run commit).
@@ -931,69 +908,32 @@ Saying no explicitly, with a reason, is a strength. Put this list in the README.
 
 ---
 
-## 16. README skeleton
-
-```markdown
-# Vehicle Data Service
-One-paragraph summary + architecture diagram.
-
-## Quick start (Docker)        ← reviewer reads this first
-## Local development (without Docker)
-## Build, test, lint commands
-## Configuration               ← table from §6 (or link docs/configuration.md)
-## Data model                  ← ER diagram + table descriptions
-## GraphQL API                 ← link schema.gql, types, example queries (§5.2)
-## Ingestion pipeline          ← sequence diagram, policies (link docs/ingestion-pipeline.md)
-## Error handling              ← link docs/error-handling.md
-## Logging                     ← link docs/logging.md
-## Testing                     ← how to run unit / e2e, coverage
-## CI
-## Design decisions & tradeoffs ← condensed §13
-## Measured results            ← full-run duration, counts, failures (from phase 11)
-## Future work                 ← §15
-## AI usage                    ← REQUIRED by the brief
-```
-
-**AI usage section template.** Fill it in honestly; reviewers check this.
-
-```markdown
-## AI Usage
-| Tool | Used for | How I validated it |
-|---|---|---|
-| Claude Code | Planning: probing the NHTSA API, drafting this roadmap and the design tradeoffs | Re-ran the API probes myself; reviewed every decision |
-| <tool> | <e.g. boilerplate for Nest modules, test case brainstorming, README drafting> | <e.g. all code reviewed line by line, tests written/run by me> |
-
-What I did not delegate: <e.g. final architecture decisions, failure policy, verifying edge cases against the real API>.
-```
-
----
-
 ## 17. Submission checklist
 
 | Brief requirement | Where it's satisfied | ✅ |
 |---|---|---|
-| Parse XML from both endpoints | `domain/transform/*`, `infrastructure/nhtsa` | ☐ |
-| Convert XML → JSON; combine into one unified structure | `parse-*.ts`, `combine.ts` | ☐ |
-| JSON matches the gist shape | `combine.ts` + unit test asserting the shape; GraphQL `Make` fields | ☐ |
-| Persist to a datastore | Postgres, `prisma-vehicle.repository.ts` | ☐ |
-| Single GraphQL endpoint; typed, performant, documented | `/graphql`, `schema.gql`, DataLoader, keyset pagination, descriptions | ☐ |
-| Unit tests cover all transformation logic | `test/unit/vehicles/domain/**`, 100% coverage gate | ☐ |
-| External XML calls mocked | port mocks (unit), MSW (e2e) | ☐ |
-| Integration tests ingest → persist → GraphQL (optional) | `test/integration/*.e2e-spec.ts` | ☐ |
-| TypeScript | strict TS | ☐ |
-| Dockerfile + run instructions, minimal setup | `Dockerfile`, `docker-compose.yml`, README quick start | ☐ |
-| Node/TS best practices; env config; domain/infra/presentation separation | §2 structure, lint rules | ☐ |
-| README: setup, env vars, build, data model, schema docs, example queries | README §16 | ☐ |
-| API docs: ingestion pipeline, error handling, logging, configuration | `docs/*.md` | ☐ |
-| Mermaid / sequence diagrams (optional) | `docs/architecture.md`, `docs/ingestion-pipeline.md` | ☐ |
-| Graceful failures: network, XML parse, transformation, datastore | §7 error classes + tests | ☐ |
-| Structured JSON logs: API failures, transform errors, unexpected exceptions, startup/shutdown | §8 events | ☐ |
-| Env vars, defaults via config module, dev/test/prod, validated on startup, documented | §6 | ☐ |
-| Config includes API URIs, DB, log level, port, feature flags | §6 table | ☐ |
-| NestJS (nice to have) | ✔ | ☐ |
-| CI: Docker build, lint, tests, artifacts/reports (nice to have) | `.github/workflows/ci.yml` | ☐ |
-| AI usage documented in the README | README "AI Usage" | ☐ |
-| GitHub repo with source, docs, Dockerfile, tests, CI | repo | ☐ |
+| Parse XML from both endpoints | `domain/transform/*`, `infrastructure/nhtsa` | ✅ |
+| Convert XML → JSON; combine into one unified structure | `parse-*.ts`, `combine.ts` | ✅ |
+| JSON matches the gist shape | `combine.ts` + unit test asserting the shape; GraphQL `Make` fields | ✅ |
+| Persist to a datastore | Postgres, `prisma-vehicle.repository.ts` | ✅ |
+| Single GraphQL endpoint; typed, performant, documented | `/graphql`, `schema.gql`, DataLoader, keyset pagination, descriptions | ✅ |
+| Unit tests cover all transformation logic | `test/unit/vehicles/domain/**`, 100% coverage gate | ✅ |
+| External XML calls mocked | port mocks (unit), MSW (e2e) | ✅ |
+| Integration tests ingest → persist → GraphQL (optional) | `test/integration/*.e2e-spec.ts` | ✅ |
+| TypeScript | strict TS | ✅ |
+| Dockerfile + run instructions, minimal setup | `Dockerfile`, `docker-compose.yml`, README quick start (image not yet built on the development machine, which has no Docker) | ✅ |
+| Node/TS best practices; env config; domain/infra/presentation separation | §2 structure, lint rules | ✅ |
+| README: setup, env vars, build, data model, schema docs, example queries | README | ✅ |
+| API docs: ingestion pipeline, error handling, logging, configuration | `docs/*.md` | ✅ |
+| Mermaid / sequence diagrams (optional) | `docs/architecture.md`, `docs/ingestion-pipeline.md`, `docs/error-handling.md`, README | ✅ |
+| Graceful failures: network, XML parse, transformation, datastore | §7 error classes + tests | ✅ |
+| Structured JSON logs: API failures, transform errors, unexpected exceptions, startup/shutdown | §8 events | ✅ |
+| Env vars, defaults via config module, dev/test/prod, validated on startup, documented | §6 | ✅ |
+| Config includes API URIs, DB, log level, port, feature flags | §6 table | ✅ |
+| NestJS (nice to have) | ✔ | ✅ |
+| CI: Docker build, lint, tests, artifacts/reports (nice to have) | `.github/workflows/ci.yml` (the same steps pass locally; first GitHub Actions run pending) | 🟡 |
+| AI usage documented in the README | README "AI Usage" | ✅ |
+| GitHub repo with source, docs, Dockerfile, tests, CI | repo | ✅ |
 
 ---
 

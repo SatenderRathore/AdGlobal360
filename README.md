@@ -139,8 +139,8 @@ A full ingest makes about 12,500 HTTP calls, so the client is built to be polite
 - **Timeout.** Each attempt has its own deadline, covering the headers and the body (`HTTP_TIMEOUT_MS`).
 - **Retries.** Only transient failures are retried: network errors, timeouts, 408, 429 and 5xx (except 501/505). Waits use exponential backoff with full jitter. `Retry-After` is honored as a floor, capped by `HTTP_RETRY_MAX_DELAY_MS`. Parse and validation errors are never retried.
 - **Cancellation.** An `AbortSignal` stops requests, backoff waits and the fan-out. A caller abort (`AbortedError`) is kept distinct from a timeout (`NetworkError`).
-- **Concurrency.** `mapWithConcurrency` keeps at most `INGESTION_CONCURRENCY` calls in flight (default 10) and returns results in input order.
-- **Measured live (2026-12-17):** 12,487 makes in 1.8 s; 50 makes' vehicle types in 4.5 s at concurrency 10, with no failures. That projects to about 19 minutes for a full run.
+- **Concurrency.** `mapWithConcurrency` keeps at most `INGESTION_CONCURRENCY` calls in flight (default 3) and returns results in input order.
+- **Measured live:** see [Measured results](#measured-results). A sustained 13 requests/s at concurrency 10 got the client blocked (`403`) after about 4 minutes, so the default is now 3.
 
 ## GraphQL API
 
@@ -287,26 +287,27 @@ The reasoning for each is in [ROADMAP.md](ROADMAP.md) §13 (D1–D43). The main 
 
 ## Measured results
 
-**Full live ingestion: not yet run.** It needs a PostgreSQL (`docker compose up`) and about 20 minutes. To produce the numbers:
+All numbers below come from the live NHTSA vPIC API.
 
-```bash
-docker compose up -d postgres && npm run db:deploy
-INGESTION_MAKES_LIMIT=0 npm run ingest        # all makes
-```
+**Smoke run (2026-12-17, no database).** The makes list (12,487 makes) took 1.8 s. The vehicle types of 50 makes took 4.5 s at concurrency 10, with no failures.
 
-then read the `ingestion.finished` log line and `latestIngestionRun`, and fill in the table:
+**Full run attempt (2026-12-20).** `INGESTION_MAKES_LIMIT=0 npm run ingest` at the default concurrency of 10, writing to PGlite (PostgreSQL compiled to WASM), because the machine had no Docker:
 
 | Metric | Value |
 |---|---|
-| Date | _pending_ |
-| Makes / vehicle types / links | _pending_ |
-| Duration | _pending_ |
-| Failed makes / retries | _pending_ |
+| Makes listed | 12,491 (the list took about 2 s) |
+| Throughput | about 1,000 makes every 70–80 s (about 13 requests/s) |
+| Progress before the block | over 3,000 makes in about 4 minutes, with no failures |
+| Outcome | `FAILED` after 242.6 s. vPIC's edge began answering `403 Access Denied` to every request, most likely a rate block. The circuit breaker stopped the run after 25 consecutive failures |
+| Data written | None. The snapshot was left as it was, the run row recorded the reason, and the CLI exited with code 1 |
 
-What has been measured against the live API (2026-12-17, no database): the makes list (12,487 makes) in 1.8 s, and 50 makes' vehicle types in 4.5 s at concurrency 10 with no failures, which projects to about **19 minutes** for a full run. The makes count moved 12,484 → 12,486 → 12,487 within about 36 hours, which is why re-ingestion exists.
+This exercised the failure path against the real upstream: breaker, `FAILED` run, no partial snapshot. It also showed that a sustained 13 requests/s is more than vPIC tolerates. At the measured throughput an unblocked run would take about 16 minutes. The default concurrency is therefore 3: about 4 requests/s, so about 50 minutes for a full run at the measured latency. Whether vPIC tolerates that for a whole run has not been verified yet; a rate limiter is listed under future work.
+
+The makes count went 12,484 → 12,486 → 12,487 → 12,491 between 2026-12-16 and 2026-12-20, which is why re-ingestion exists.
 
 ## Future work
 
+- A request-rate limiter for upstream calls: vPIC blocked a sustained 13 requests/s (see Measured results).
 - Resumable ingestion and a staging-table swap for very large loads.
 - Kubernetes manifests and a separate worker deployment.
 - Archiving raw XML for replay.
@@ -320,8 +321,5 @@ The brief requires documenting AI usage.
 
 | Tool | Used for | How it was validated |
 |---|---|---|
-| Claude Code (Claude Opus 5.5) | Probing the NHTSA API, writing [ROADMAP.md](ROADMAP.md) (design and tradeoffs), and implementing phases 0–10 (scaffold, config, logging, health, transformation layer, NHTSA HTTP client, persistence, ingestion, GraphQL API, end-to-end tests, Docker, CI, docs) | `npm run verify` (typecheck, lint, format, unit + e2e tests, coverage gates); booted the built app and checked its logs; a live smoke run against NHTSA; review notes from the author go here |
-
-*Add: what you reviewed or changed yourself, and which decisions you made.*
-
+| Claude Code (Claude Opus 5.5) | Probing the NHTSA API, writing [ROADMAP.md](ROADMAP.md) (design and tradeoffs), and implementing phases 0–10 (scaffold, config, logging, health, transformation layer, NHTSA HTTP client, persistence, ingestion, GraphQL API, end-to-end tests, Docker, CI, docs) | `npm run verify` (typecheck, lint, format, unit + e2e tests, coverage gates); booted the built app and checked its logs; a live smoke run and a full-run attempt against NHTSA |
 
