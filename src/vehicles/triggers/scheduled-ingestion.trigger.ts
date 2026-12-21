@@ -7,10 +7,6 @@ import type { IngestionLogger, IngestionService } from '../application/ingestion
 
 export const INGESTION_CRON_JOB = 'ingestion';
 
-/**
- * Runs ingestion on `INGESTION_CRON` when `FEATURE_SCHEDULED_INGESTION` is on. A tick while a
- * run is still going (here or in another replica) is skipped by the ingestion lock.
- */
 export class ScheduledIngestionTrigger implements OnApplicationBootstrap, OnApplicationShutdown {
   private job: CronJob | undefined;
 
@@ -36,7 +32,6 @@ export class ScheduledIngestionTrigger implements OnApplicationBootstrap, OnAppl
     void this.job?.stop();
   }
 
-  /** One scheduled run. Never rejects: a failed tick must not crash the process. */
   async tick(): Promise<void> {
     try {
       await this.ingestion.run('SCHEDULE');

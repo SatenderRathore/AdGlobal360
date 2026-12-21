@@ -6,11 +6,6 @@ import type { VehicleRepositoryPort } from '../domain/ports/vehicle-repository.p
 
 const MS_PER_HOUR = 3_600_000;
 
-/**
- * Ingests on boot when the stored snapshot is missing or older than
- * `INGESTION_STALE_AFTER_HOURS`. Non-blocking: the API starts serving immediately, and nothing
- * here can fail the boot or crash the process (a rejection would trip `unhandledRejection`).
- */
 export class StartupIngestionTrigger implements OnApplicationBootstrap {
   constructor(
     private readonly ingestion: IngestionService,
@@ -25,7 +20,6 @@ export class StartupIngestionTrigger implements OnApplicationBootstrap {
     void this.runIfStale();
   }
 
-  /** Resolves once the check, and the run it may start, are over. Never rejects. */
   async runIfStale(): Promise<void> {
     try {
       const last = await this.repository.findLatestRun(['SUCCEEDED', 'PARTIAL']);

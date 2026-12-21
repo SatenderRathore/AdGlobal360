@@ -4,7 +4,6 @@ import { generateSchemaSdl } from '../vehicles/presentation/graphql/generate-sch
 
 const SCHEMA_PATH = fileURLToPath(new URL('../../schema.gql', import.meta.url));
 
-/** `node dist/cli/generate-schema.js` writes schema.gql; with `--check` it fails if it is stale. */
 const sdl = await generateSchemaSdl();
 if (process.argv.includes('--check')) {
   const committed = await readFile(SCHEMA_PATH, 'utf8').catch(() => '');

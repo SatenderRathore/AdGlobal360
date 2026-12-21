@@ -24,13 +24,7 @@ import {
 } from '../helpers/nhtsa-mock.js';
 import { ALL_TABLES, startMigratedPostgres, type TestDatabase } from '../helpers/postgres.js';
 
-/**
- * The whole pipeline with only the remote end faked: NHTSA (MSW, serving the captured XML)
- * → NhtsaClient → IngestionService → PostgreSQL (real migrations) → GraphQL over HTTP.
- */
-
 const API_KEY = 'e2e-admin-key-0123456789';
-/** A full run is 12.5k makes; the first 50 by id cover the captured responses for 440 and 474. */
 const MAKES_LIMIT = 50;
 
 interface MakeRow {
@@ -47,7 +41,6 @@ const ENTITIES: Readonly<Record<string, string>> = {
   '&apos;': "'",
 };
 
-/** The makes of the capture, read with a regex, independently of the parser under test. */
 function capturedMakes(): Array<{ makeId: number; makeName: string }> {
   const pattern = /<Make_ID>(\d+)<\/Make_ID><Make_Name>([^<]*)<\/Make_Name>/g;
   return [...FULL_MAKES_XML.matchAll(pattern)].map((match) => ({
@@ -56,7 +49,6 @@ function capturedMakes(): Array<{ makeId: number; makeName: string }> {
   }));
 }
 
-/** Types in the captured responses (test/fixtures/nhtsa), written out by hand. */
 const CAPTURED_TYPES: Readonly<Record<number, VehicleTypeRow[]>> = {
   440: [
     { typeId: 2, typeName: 'Passenger Car' },
@@ -70,7 +62,6 @@ const CAPTURED_TYPES: Readonly<Record<number, VehicleTypeRow[]>> = {
   ],
 };
 
-/** What the API must serve after one clean run: the unified shape, ordered by makeId. */
 const EXPECTED: MakeRow[] = capturedMakes()
   .sort((a, b) => a.makeId - b.makeId)
   .slice(0, MAKES_LIMIT)
@@ -108,7 +99,6 @@ describe('Ingestion pipeline (e2e: MSW-faked NHTSA → PostgreSQL → GraphQL)',
       .send({ query })
       .expect(200);
 
-  /** Everything a client can read, so tests can assert "nothing changed" in one comparison. */
   async function servedSnapshot() {
     const [makes, types] = await Promise.all([
       gql(ALL_MAKES_QUERY),
@@ -173,7 +163,6 @@ describe('Ingestion pipeline (e2e: MSW-faked NHTSA → PostgreSQL → GraphQL)',
         status: 'SUCCEEDED',
         summary: { makesTotal: 50, makesSucceeded: 50, makesFailed: 0, failedMakeIds: [] },
       });
-      // One makes call, then exactly one vehicle-types call per selected make.
       expect(nhtsa.requests.filter((path) => path.endsWith('/getallmakes'))).toHaveLength(1);
       const typeCalls = nhtsa.requests.filter((path) =>
         path.includes('/GetVehicleTypesForMakeId/'),
@@ -231,7 +220,6 @@ describe('Ingestion pipeline (e2e: MSW-faked NHTSA → PostgreSQL → GraphQL)',
 
       expect(await ingest()).toMatchObject({ status: 'SUCCEEDED' });
       expect((await servedSnapshot()).makes.items).toEqual(EXPECTED);
-      // The failed attempts were made too: 2 makes calls, and 2 calls each for makes 474 and 441.
       expect(nhtsa.requests).toHaveLength(2 + MAKES_LIMIT + 2);
     });
   });
@@ -274,7 +262,6 @@ describe('Ingestion pipeline (e2e: MSW-faked NHTSA → PostgreSQL → GraphQL)',
       const result = await ingest();
 
       expect(result.status).toBe('SUCCEEDED');
-      // 442 left; the 51st make by id (491) moved into the first 50.
       expect(result.stats).toMatchObject({
         makesInserted: 1,
         makesRenamed: 1,
@@ -300,7 +287,6 @@ describe('Ingestion pipeline (e2e: MSW-faked NHTSA → PostgreSQL → GraphQL)',
         ),
       );
 
-      // 1 of 50 makes failed: 2%, exactly the default limit.
       const result = await ingest();
 
       expect(result).toMatchObject({
@@ -340,7 +326,6 @@ describe('Ingestion pipeline (e2e: MSW-faked NHTSA → PostgreSQL → GraphQL)',
       {
         case: 'more makes failed than the failure limit allows',
         arrange: () => [
-          // Would rename a make if anything were committed.
           nhtsa.makes(() => xmlResponse(renamedTesla)),
           ...[441, 443, 445].map((makeId) => nhtsa.vehicleTypes(makeId, () => upstreamError(500))),
         ],
@@ -381,7 +366,6 @@ describe('Ingestion pipeline (e2e: MSW-faked NHTSA → PostgreSQL → GraphQL)',
     it('answers while RUNNING, refuses a second run, and serves the old data until the commit', async () => {
       await ingest();
       const before = await servedSnapshot();
-      // Hold one vehicle-types response until the assertions on the running state are done.
       let release!: () => void;
       const held = new Promise<void>((resolve) => {
         release = resolve;
@@ -402,7 +386,6 @@ describe('Ingestion pipeline (e2e: MSW-faked NHTSA → PostgreSQL → GraphQL)',
       const second = await gql(TRIGGER, { 'x-api-key': API_KEY });
       expect(second.body.errors[0].extensions.code).toBe('INGESTION_ALREADY_RUNNING');
       expect(await latestRun()).toMatchObject({ status: 'RUNNING', finishedAt: null });
-      // Readers see the previous snapshot until the new one is committed in one transaction.
       expect(await servedSnapshot()).toEqual(before);
 
       release();

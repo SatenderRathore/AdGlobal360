@@ -1,7 +1,6 @@
 import { AbortedError } from '../../../../src/common/errors/index.js';
 import { mapWithConcurrency } from '../../../../src/vehicles/application/concurrency.js';
 
-/** Calls that stay pending until the test settles them, so interleavings are deterministic. */
 function controllable<T>() {
   const pending = new Map<number, PromiseWithResolvers<T>>();
   const started: number[] = [];
@@ -20,7 +19,6 @@ function controllable<T>() {
   return { fn, started, resolve, reject };
 }
 
-/** Lets queued promise callbacks run. */
 const flush = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 
 describe('mapWithConcurrency', () => {

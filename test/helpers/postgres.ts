@@ -6,7 +6,6 @@ import pg from 'pg';
 
 const execFileAsync = promisify(execFile);
 
-/** Same image as docker-compose.yml, so tests run against the version we ship with. */
 export const POSTGRES_IMAGE = 'postgres:17-alpine';
 
 const PROJECT_ROOT = fileURLToPath(new URL('../../', import.meta.url));
@@ -17,7 +16,6 @@ export interface TestDatabase {
   stop(): Promise<void>;
 }
 
-/** Runs the Prisma CLI against `databaseUrl`, from the project root (where prisma.config.ts is). */
 export function prismaCli(databaseUrl: string, ...args: string[]) {
   return execFileAsync(PRISMA_CLI, args, {
     cwd: PROJECT_ROOT,
@@ -25,16 +23,10 @@ export function prismaCli(databaseUrl: string, ...args: string[]) {
   });
 }
 
-/** Every table the migrations create, in an order TRUNCATE accepts. */
 export const ALL_TABLES = 'make_vehicle_types, makes, vehicle_types, ingestion_runs';
 
-/**
- * An existing, disposable database to use instead of Docker (`TEST_DATABASE_URL`). Its data is
- * deleted by every suite that starts, and the e2e config then runs one file at a time.
- */
 export const EXTERNAL_TEST_DATABASE_URL = process.env['TEST_DATABASE_URL'] || undefined;
 
-/** Deletes every row, so a suite starts from an empty, migrated database. */
 export async function truncateAll(databaseUrl: string): Promise<void> {
   const client = new pg.Client({ connectionString: databaseUrl });
   await client.connect();
@@ -45,12 +37,6 @@ export async function truncateAll(databaseUrl: string): Promise<void> {
   }
 }
 
-/**
- * Starts a throwaway PostgreSQL in Docker (Testcontainers) and applies the real migrations with
- * `prisma migrate deploy`, exactly as the container entrypoint will in production.
- *
- * With `TEST_DATABASE_URL` set, that database is migrated and emptied instead (no Docker needed).
- */
 export async function startMigratedPostgres(): Promise<TestDatabase> {
   if (EXTERNAL_TEST_DATABASE_URL !== undefined) {
     const url = EXTERNAL_TEST_DATABASE_URL;

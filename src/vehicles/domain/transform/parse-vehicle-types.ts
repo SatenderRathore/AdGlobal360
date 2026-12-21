@@ -5,16 +5,6 @@ import { parseNhtsaList } from './parse-nhtsa-list.js';
 
 const SEARCH_CRITERIA = /^Make ID:\s*(\d+)$/;
 
-/**
- * Parses a `GetVehicleTypesForMakeId` XML response. An empty result (`<Results />`, HTTP 200)
- * is a valid answer ("no types"), not an error.
- *
- * vPIC echoes the query in `SearchCriteria` ("Make ID: 440"). When it names a different make
- * than the one requested, the response is rejected: attaching another make's types would be
- * silent data corruption (e.g. from a misbehaving cache or proxy).
- *
- * @throws XmlParseError | TransformationError (see `parseNhtsaList`).
- */
 export function parseVehicleTypesXml(xml: string, makeId: number): ParseOutcome<VehicleType> {
   const { items, rejected, searchCriteria } = parseNhtsaList(
     xml,

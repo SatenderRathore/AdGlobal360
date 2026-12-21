@@ -6,7 +6,6 @@ export interface ClientIdentity {
   readonly version: string;
 }
 
-/** Builds the client from validated configuration (kept apart from Nest so it is unit-testable). */
 export function createNhtsaClient(
   config: Pick<AppConfig, 'nhtsa' | 'httpClient'>,
   identity: ClientIdentity,
@@ -23,7 +22,6 @@ export function createNhtsaClient(
         baseDelayMs: config.httpClient.retryBaseDelayMs,
         maxDelayMs: config.httpClient.retryMaxDelayMs,
       },
-      // Identifies us to a free public API; no contact details are sent.
       userAgent: `${identity.service}/${identity.version}`,
     },
     deps,

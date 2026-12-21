@@ -8,7 +8,6 @@ import {
 const CWD = '/srv/app';
 const DATABASE_URL = 'postgresql://vehicles:secret@localhost:5432/vehicles';
 
-/** In-memory file system: path → content. Missing paths read as undefined. */
 const filesystem =
   (files: Record<string, string>) =>
   (path: string): string | undefined =>
@@ -58,10 +57,10 @@ describe('loadConfigFromEnvironment', () => {
       [join(CWD, '.env')]: `DATABASE_URL=${DATABASE_URL}\nPORT=5000\n`,
     });
     const config = loadConfigFromEnvironment({ LOG_LEVEL: 'error' }, CWD, read);
-    expect(config.log.level).toBe('error'); // real env beats .env.development
-    expect(config.http.port).toBe(4000); // .env.development beats .env
-    expect(config.database.url).toBe(DATABASE_URL); // from .env
-    expect(config.ingestion.concurrency).toBe(3); // default
+    expect(config.log.level).toBe('error');
+    expect(config.http.port).toBe(4000);
+    expect(config.database.url).toBe(DATABASE_URL);
+    expect(config.ingestion.concurrency).toBe(3);
   });
 
   it('selects files from the real NODE_ENV', () => {
@@ -86,7 +85,6 @@ describe('loadConfigFromEnvironment', () => {
   });
 
   it('reads real files from disk by default', () => {
-    // The repository's own .env.test supplies DATABASE_URL.
     const config = loadConfigFromEnvironment({ NODE_ENV: 'test' }, process.cwd());
     expect(config.database.url).toMatch(/^postgresql:\/\//);
   });

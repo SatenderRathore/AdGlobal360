@@ -10,7 +10,6 @@ export const CAR: VehicleType = { typeId: 2, typeName: 'Passenger Car' };
 export const TRUCK: VehicleType = { typeId: 3, typeName: 'Truck' };
 export const TRAILER: VehicleType = { typeId: 5, typeName: 'Trailer' };
 
-/** An in-memory `VehicleReadPort` with the semantics the SQL implements, plus call counters. */
 export class InMemoryVehicleRead implements VehicleReadPort {
   readonly calls = { listMakes: 0, findMake: 0, listVehicleTypes: 0, findVehicleTypesByMakeIds: 0 };
   readonly batches: Array<readonly number[]> = [];

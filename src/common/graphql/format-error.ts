@@ -3,7 +3,6 @@ import { AppError, CLIENT_SAFE_ERROR_CODES } from '../errors/index.js';
 
 export const INTERNAL_ERROR_MESSAGE = 'Internal server error';
 
-/** Codes GraphQL/Apollo raise for problems with the request itself; their messages are safe. */
 const REQUEST_ERROR_CODES: ReadonlySet<string> = new Set([
   'GRAPHQL_PARSE_FAILED',
   'GRAPHQL_VALIDATION_FAILED',
@@ -14,18 +13,10 @@ const REQUEST_ERROR_CODES: ReadonlySet<string> = new Set([
   'PERSISTED_QUERY_NOT_SUPPORTED',
 ]);
 
-/** The error the resolver actually threw, or the error itself when GraphQL raised it. */
 export function unwrapError(error: unknown): unknown {
   return error instanceof GraphQLError ? (error.originalError ?? error) : error;
 }
 
-/**
- * Decides what a client may see of an error (ROADMAP §5.3, §7):
- * - our own client-facing errors (`BAD_USER_INPUT`, `UNAUTHENTICATED`, ...) keep message and code;
- * - problems with the request (syntax, validation, variable coercion) keep their message;
- * - everything else, including every `PersistenceError`, a bug or a driver message, becomes a
- *   generic `INTERNAL_SERVER_ERROR`. Stack traces and extension details never leave the server.
- */
 export function formatGraphqlError(
   formatted: GraphQLFormattedError,
   error: unknown,

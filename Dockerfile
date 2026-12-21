@@ -1,9 +1,6 @@
 # syntax=docker/dockerfile:1
-# Pin one Node major here, in .nvmrc, package.json#engines and CI.
 ARG NODE_VERSION=26
 
-# --- deps: the full dependency tree. `npm ci` runs the postinstall (`prisma generate`), so the
-# schema and prisma.config.ts must be present first (no database is needed to generate).
 FROM node:${NODE_VERSION}-slim AS deps
 WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates \
@@ -13,13 +10,11 @@ COPY prisma ./prisma
 COPY prisma.config.ts ./
 RUN npm ci
 
-# --- build: compile, then drop devDependencies (`prisma` stays: it is a runtime dependency).
 FROM deps AS build
 COPY nest-cli.json tsconfig.json tsconfig.build.json ./
 COPY src ./src
 RUN npm run build && npm prune --omit=dev
 
-# --- runtime
 FROM node:${NODE_VERSION}-slim AS runtime
 ENV NODE_ENV=production
 WORKDIR /app

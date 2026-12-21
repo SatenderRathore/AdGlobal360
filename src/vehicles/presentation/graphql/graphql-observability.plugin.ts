@@ -4,18 +4,12 @@ import { AppError, CLIENT_SAFE_ERROR_CODES } from '../../../common/errors/index.
 import { unwrapError } from '../../../common/graphql/format-error.js';
 import type { GraphqlContext } from './graphql-context.js';
 
-/** The pino methods the plugin uses; nestjs-pino's `PinoLogger` fits. */
 export interface GraphqlLogger {
   info(details: Record<string, unknown>, message: string): void;
   warn(details: Record<string, unknown>, message: string): void;
   error(details: Record<string, unknown>, message: string): void;
 }
 
-/**
- * One `graphql.request` log line per operation, the real cause of every error in the server log
- * (clients only see the masked version), and the request id in every error's `extensions` so a
- * client report can be matched to those lines.
- */
 export function graphqlObservabilityPlugin(
   logger: GraphqlLogger,
 ): ApolloServerPlugin<GraphqlContext> {
@@ -27,14 +21,11 @@ export function graphqlObservabilityPlugin(
           for (const error of request.errors) {
             const cause = unwrapError(error);
             if (cause instanceof AppError && CLIENT_SAFE_ERROR_CODES.has(cause.code)) {
-              // The caller's mistake or a policy decision (bad input, no key): not a server fault.
               logger.warn(
                 { event: 'graphql.client_error', code: cause.code, path: error.path },
                 cause.message,
               );
             } else if (!(cause instanceof GraphQLError)) {
-              // A resolver threw something we did not plan for (or the database failed). Syntax
-              // and validation errors are GraphQLErrors themselves and only count in the request log.
               logger.error(
                 {
                   event: 'graphql.error',

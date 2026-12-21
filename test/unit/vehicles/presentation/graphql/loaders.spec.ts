@@ -14,7 +14,6 @@ describe('createLoaders', () => {
     const result = await Promise.all([3, 1, 2, 3].map((id) => vehicleTypesByMakeId.load(id)));
     expect(find).toHaveBeenCalledTimes(1);
     expect(find).toHaveBeenCalledWith([3, 1, 2]);
-    // Makes without types get an empty list, not null or an error.
     expect(result).toEqual([[CAR], [CAR], [], [CAR]]);
   });
 

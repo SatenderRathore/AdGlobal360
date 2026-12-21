@@ -1,11 +1,5 @@
 import { AppError } from './app-error.js';
 
-/**
- * Errors the API reports to clients on purpose. Their `code` is part of the public GraphQL
- * contract (`extensions.code`), and their message is safe to show: it never contains internals.
- */
-
-/** The request is well-formed GraphQL but a value is out of range (page size, cursor, ...). */
 export class InvalidInputError extends AppError {
   readonly code = 'BAD_USER_INPUT';
   readonly retryable = false;
@@ -15,7 +9,6 @@ export class InvalidInputError extends AppError {
   }
 }
 
-/** The caller did not present a valid admin API key. */
 export class UnauthenticatedError extends AppError {
   readonly code = 'UNAUTHENTICATED';
   readonly retryable = false;
@@ -25,7 +18,6 @@ export class UnauthenticatedError extends AppError {
   }
 }
 
-/** The operation exists but is switched off by a feature flag. */
 export class FeatureDisabledError extends AppError {
   readonly code = 'FEATURE_DISABLED';
   readonly retryable = false;
@@ -35,7 +27,6 @@ export class FeatureDisabledError extends AppError {
   }
 }
 
-/** An ingestion run already holds the lock (in this process or another replica). */
 export class IngestionAlreadyRunningError extends AppError {
   readonly code = 'INGESTION_ALREADY_RUNNING';
   readonly retryable = true;
@@ -45,7 +36,6 @@ export class IngestionAlreadyRunningError extends AppError {
   }
 }
 
-/** Codes whose messages are safe to return to GraphQL clients unchanged. */
 export const CLIENT_SAFE_ERROR_CODES: ReadonlySet<string> = new Set([
   'BAD_USER_INPUT',
   'UNAUTHENTICATED',

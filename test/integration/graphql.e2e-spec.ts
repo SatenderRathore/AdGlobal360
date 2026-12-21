@@ -36,7 +36,6 @@ async function closedPort(): Promise<number> {
   return port;
 }
 
-// Make 1..120. Types: every 3rd make is a car, every 5th a truck; make 440 is the odd one out.
 const MAKES = [
   ...Array.from({ length: 120 }, (_, i) => ({ makeId: i + 1, makeName: `Make ${i + 1}` })),
   { makeId: 440, makeName: 'ASTON MARTIN' },
@@ -220,7 +219,6 @@ describe('GraphQL API (e2e, in-memory data)', () => {
         `query { a: make(makeId: 3) { vehicleTypes { typeId } } b: make(makeId: 5) { vehicleTypes { typeId } } c: make(makeId: 3) { vehicleTypes { typeId } } }`,
       ).expect(200);
       expect(reader.calls.findVehicleTypesByMakeIds).toBe(1);
-      // The loader de-duplicates keys.
       expect(reader.batches[0]).toEqual([3, 5]);
     });
 
@@ -405,7 +403,6 @@ describe('GraphQL API (e2e, in-memory data)', () => {
       let finish!: () => void;
       ingestionRun.mockImplementation((_trigger, options) => {
         options.onStarted(running);
-        // The pipeline keeps going long after the mutation has answered.
         return new Promise((resolve) => {
           finish = () => resolve({ kind: 'finished' });
         });

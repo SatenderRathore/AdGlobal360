@@ -7,15 +7,9 @@ import {
   type ValidationRule,
 } from 'graphql';
 
-/** The API's schema is 4 levels deep (makes → items → vehicleTypes → typeId); this leaves headroom. */
 export const MAX_QUERY_DEPTH = 5;
-/** Introspection is recursive by design (`ofType` chains), so it gets its own, larger budget. */
 export const MAX_INTROSPECTION_DEPTH = 20;
 
-/**
- * Validation rule rejecting operations nested deeper than `maxDepth` fields, before any resolver
- * runs. Fragments are followed (and cycles tolerated: another rule reports them).
- */
 export function depthLimitRule(
   maxDepth: number = MAX_QUERY_DEPTH,
   maxIntrospectionDepth: number = MAX_INTROSPECTION_DEPTH,

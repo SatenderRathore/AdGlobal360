@@ -18,12 +18,6 @@ import { NhtsaClient } from './infrastructure/nhtsa/nhtsa.client.js';
 import { PrismaVehicleReadRepository } from './infrastructure/persistence/prisma-vehicle-read.repository.js';
 import { PrismaVehicleRepository } from './infrastructure/persistence/prisma-vehicle.repository.js';
 
-/**
- * Vehicle data feature: the data source (phase 3), the repository (phase 4) and the ingestion
- * service (phase 5) and the read side the GraphQL API serves (phase 6). The server's ingestion
- * triggers live in `IngestionTriggersModule`; the API itself in `GraphqlApiModule`. Consumers inject the port tokens
- * (`VEHICLE_SOURCE`, `VEHICLE_REPOSITORY`), never the adapters.
- */
 @Module({
   imports: [DatabaseModule],
   providers: [
@@ -67,7 +61,6 @@ import { PrismaVehicleRepository } from './infrastructure/persistence/prisma-veh
     {
       provide: VEHICLE_SOURCE,
       inject: [AppConfigService, PinoLogger],
-      // PinoLogger is transient: this instance belongs to the client, so setContext is safe.
       useFactory: (config: AppConfigService, logger: PinoLogger) => {
         logger.setContext(NhtsaClient.name);
         return createNhtsaClient(

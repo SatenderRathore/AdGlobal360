@@ -11,10 +11,6 @@ import { readFixture } from '../helpers/nhtsa-fixtures.js';
 
 type Handler = (req: IncomingMessage, res: ServerResponse) => void;
 
-/**
- * The real client (global fetch, real sockets, real timers) against a local HTTP server, so the
- * error classification is checked against what undici actually throws, not against fakes.
- */
 describe('NhtsaClient over real HTTP', () => {
   let server: Server;
   let baseUrl: string;
@@ -24,9 +20,6 @@ describe('NhtsaClient over real HTTP', () => {
   beforeAll(async () => {
     server = createServer((req, res) => {
       hits.push(req.url ?? '');
-      // No keep-alive, so every attempt reaches the server and `hits` counts attempts exactly.
-      // (With keep-alive, a pooled socket the server already closed fails with UND_ERR_SOCKET
-      // before the request arrives: one more real-world reason to retry connection errors.)
       res.setHeader('connection', 'close');
       handler(req, res);
     });

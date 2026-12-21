@@ -7,7 +7,6 @@ import {
 
 const KEY = 'correct-horse-battery-staple';
 
-/** A GraphQL execution context: args are [root, args, context, info]. */
 const context = (headers: Record<string, string | string[] | undefined>) =>
   ({
     getType: () => 'graphql',

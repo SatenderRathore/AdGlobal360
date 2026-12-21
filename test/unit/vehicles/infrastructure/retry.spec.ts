@@ -76,7 +76,6 @@ describe('withRetry', () => {
     return { options, sleep, onRetry };
   }
 
-  /** An operation that fails with the given errors, in order, then resolves with 'done'. */
   function failingWith(...errors: Error[]) {
     return vi.fn<(attempt: number) => Promise<string>>((attempt) => {
       const error = errors[attempt - 1];

@@ -8,7 +8,6 @@ import { VehiclesModule } from './vehicles/vehicles.module.js';
 
 @Module({})
 export class AppModule {
-  /** The root module takes validated configuration, so tests can boot it with any config object. */
   static forRoot(config: AppConfig): DynamicModule {
     return {
       module: AppModule,
@@ -23,7 +22,6 @@ export class AppModule {
     };
   }
 
-  /** The `npm run ingest` context: no health endpoints, no startup or cron triggers. */
   static forCli(config: AppConfig): DynamicModule {
     return {
       module: AppModule,

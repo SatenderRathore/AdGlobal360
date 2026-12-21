@@ -11,7 +11,6 @@ export class MakeModel {
   @Field(() => String, { description: 'Manufacturer name as published by NHTSA.' })
   makeName!: string;
 
-  // Resolved by `MakesResolver` through a DataLoader: one query per page, not per make.
   @Field(() => [VehicleTypeModel], {
     description: 'Vehicle types this make produces, ordered by typeId. Empty if none are known.',
   })

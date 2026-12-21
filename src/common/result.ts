@@ -1,8 +1,3 @@
-/**
- * Errors as values. The ingestion fan-out runs ~12.5k independent operations: each
- * returns a Result instead of throwing, so one failure can never reject the whole batch
- * and the caller decides policy (threshold, circuit breaker) from the collected outcomes.
- */
 export type Result<T, E = Error> = Ok<T> | Err<E>;
 
 export interface Ok<T> {

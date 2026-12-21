@@ -10,17 +10,14 @@ import { type FetchFn, fetchText } from '../http/fetch-text.js';
 import { type RetryPolicy, type Sleep, withRetry } from '../http/retry.js';
 
 export interface NhtsaClientOptions {
-  /** Without a trailing slash (the config layer strips it). */
   readonly baseUrl: string;
   readonly makesPath: string;
-  /** Must contain `{makeId}`. */
   readonly vehicleTypesPath: string;
   readonly timeoutMs: number;
   readonly retry: RetryPolicy;
   readonly userAgent: string;
 }
 
-/** The two pino methods the client uses; pino's `Logger` and nestjs-pino's `PinoLogger` fit. */
 export interface ClientLogger {
   debug(details: Record<string, unknown>, message: string): void;
   warn(details: Record<string, unknown>, message: string): void;
@@ -38,16 +35,6 @@ type Operation =
 
 const SILENT: ClientLogger = { debug: () => undefined, warn: () => undefined };
 
-/**
- * NHTSA vPIC adapter for `VehicleSourcePort`: HTTP GET with a per-attempt timeout and retries
- * (full jitter, `Retry-After`), then the pure domain parsers turn the XML into validated records.
- *
- * Only transport failures and 408/429/5xx are retried. Parse and validation errors are not:
- * repeating the same request would return the same bad document.
- *
- * Logging: one `warn` per retry and one `debug` per completed request. A final failure is thrown,
- * not logged, so the caller (the ingestion run) logs it once with its own context.
- */
 export class NhtsaClient implements VehicleSourcePort {
   private readonly makesUrl: URL;
   private readonly headers: Readonly<Record<string, string>>;
@@ -60,7 +47,6 @@ export class NhtsaClient implements VehicleSourcePort {
     if (!options.vehicleTypesPath.includes('{makeId}')) {
       throw new Error('vehicleTypesPath must contain the {makeId} placeholder');
     }
-    // Parsing here surfaces a bad base URL at startup, not on the first ingestion.
     this.makesUrl = new URL(options.baseUrl + options.makesPath);
     this.headers = { accept: 'application/xml, text/xml', 'user-agent': options.userAgent };
     this.logger = deps.logger ?? SILENT;
@@ -80,7 +66,6 @@ export class NhtsaClient implements VehicleSourcePort {
     return parseVehicleTypesXml(xml, makeId);
   }
 
-  /** The URL for one make's vehicle types. */
   vehicleTypesUrl(makeId: number): URL {
     if (!Number.isSafeInteger(makeId) || makeId < 1) {
       throw new RangeError(`makeId must be a positive integer, got ${makeId}`);

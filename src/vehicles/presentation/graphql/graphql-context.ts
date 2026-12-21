@@ -1,6 +1,5 @@
 import type { GraphqlLoaders } from './loaders.js';
 
-/** What every resolver can read from the per-request GraphQL context. */
 export interface GraphqlContext {
   readonly req: {
     readonly id?: unknown;

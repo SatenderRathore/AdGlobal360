@@ -4,14 +4,8 @@ import { InjectPinoLogger, PinoLogger } from 'nestjs-pino';
 import { toPersistenceError } from '../database/persistence-errors.js';
 import { PrismaService } from '../database/prisma.service.js';
 
-/** How long the readiness probe waits for `SELECT 1`. Kept under typical probe timeouts. */
 export const DATABASE_PING_TIMEOUT_MS = 1_500;
 
-/**
- * Readiness check for PostgreSQL. Unlike terminus' built-in Prisma indicator, it never puts the
- * driver's error text (host, port, Prisma internals) in the public probe response: callers see
- * `status: "down"`, and the classified error goes to the logs.
- */
 @Injectable()
 export class DatabaseHealthIndicator {
   constructor(

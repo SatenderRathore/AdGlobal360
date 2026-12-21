@@ -14,17 +14,10 @@ import { createLoaders } from './loaders.js';
 import { MakesResolver } from './makes.resolver.js';
 import type { GraphqlContext } from './graphql-context.js';
 
-/** Every resolver of the API; also what `npm run schema:generate` builds the SDL from. */
 export const GRAPHQL_RESOLVERS = [MakesResolver, IngestionResolver];
 
-/** Shared by the running server and the SDL generator, so `schema.gql` is exactly what is served. */
 export const SCHEMA_OPTIONS = { sortSchema: true } as const;
 
-/**
- * The single `POST /graphql` endpoint (ROADMAP §5): code-first schema built in memory, Apollo
- * Server 5 on the Nest Express adapter. Introspection and the GraphiQL page follow configuration;
- * CSRF prevention stays on and HTTP request batching stays off (Apollo's defaults).
- */
 @Module({
   imports: [
     VehiclesModule,
@@ -45,8 +38,6 @@ export const SCHEMA_OPTIONS = { sortSchema: true } as const;
           validationRules: [depthLimitRule()],
           formatError: formatGraphqlError,
           plugins: [graphqlObservabilityPlugin(logger)],
-          // Loaders are built per request, here, rather than as REQUEST-scoped providers:
-          // request scope would propagate up the dependency tree and slow every resolver.
           context: ({ req }: { req: GraphqlContext['req'] }): GraphqlContext => ({
             req,
             requestId: typeof req.id === 'string' ? req.id : undefined,

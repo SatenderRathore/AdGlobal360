@@ -17,7 +17,6 @@ describe('toSnapshotRows', () => {
       makeNames: ['ACME', 'BOLT', 'CRUX'],
       typeIds: [2, 3],
       typeNames: ['Passenger Car', 'Truck'],
-      // Make 3 is absent from the map (its fetch failed), so its links are left alone.
       syncedMakeIds: [1, 2],
       linkMakeIds: [1, 1],
       linkTypeIds: [2, 3],

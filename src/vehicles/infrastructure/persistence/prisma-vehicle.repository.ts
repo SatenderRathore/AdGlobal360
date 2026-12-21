@@ -17,12 +17,9 @@ import type {
   VehicleSnapshot,
 } from '../../domain/ports/vehicle-repository.port.js';
 
-/** Prisma's default interactive-transaction timeout is 5 s; a full snapshot needs more headroom. */
 export const SNAPSHOT_TRANSACTION_TIMEOUT_MS = 60_000;
-/** How long to wait for a pooled connection to start the transaction. */
 export const SNAPSHOT_TRANSACTION_MAX_WAIT_MS = 10_000;
 
-/** `ingestion_runs` columns, aliased to the domain's field names. */
 const RUN_COLUMNS = Prisma.sql`
   id::text AS "id", status::text AS "status", trigger::text AS "trigger",
   started_at AS "startedAt", heartbeat_at AS "heartbeatAt", finished_at AS "finishedAt",
@@ -43,17 +40,6 @@ interface RunRow {
   errorMessage: string | null;
 }
 
-/**
- * `VehicleRepositoryPort` on PostgreSQL.
- *
- * Bulk writes are raw SQL over `unnest(...)` arrays: every statement binds a fixed handful of
- * array parameters however many rows it writes, so it stays far from Postgres's 65,535-parameter
- * limit and runs as one set-based statement instead of 12.5k round trips. Writes are diffs
- * (`IS DISTINCT FROM`, `ON CONFLICT DO NOTHING`, `NOT EXISTS`), so a re-run with unchanged
- * upstream data changes no rows and the stats say exactly what changed.
- *
- * Lock and heartbeat timestamps all come from the database clock (`now()`).
- */
 export class PrismaVehicleRepository implements VehicleRepositoryPort {
   constructor(private readonly prisma: PrismaService) {}
 
@@ -72,7 +58,6 @@ export class PrismaVehicleRepository implements VehicleRepositoryPort {
 
   startRun(trigger: IngestionTrigger): Promise<StartRunResult> {
     return this.execute('startRun', async () => {
-      // The partial unique index is the lock: with a RUNNING row present, the insert is a no-op.
       const [run] = await this.prisma.$queryRaw<RunRow[]>`
         INSERT INTO ingestion_runs (status, trigger)
         VALUES ('RUNNING', ${trigger}::"IngestionTrigger")
@@ -81,7 +66,6 @@ export class PrismaVehicleRepository implements VehicleRepositoryPort {
       if (run !== undefined) return { acquired: true, run: toIngestionRun(run) };
       const [active] = await this.prisma.$queryRaw<RunRow[]>`
         SELECT ${RUN_COLUMNS} FROM ingestion_runs WHERE status = 'RUNNING'`;
-      // `null` only if the other run finished between the two statements.
       return { acquired: false, activeRun: active === undefined ? null : toIngestionRun(active) };
     });
   }
@@ -120,8 +104,6 @@ export class PrismaVehicleRepository implements VehicleRepositoryPort {
     return await this.execute('commitSnapshot', () =>
       this.prisma.$transaction(
         async (tx) => {
-          // Lock our run row first. If another process declared the run abandoned, stop before
-          // writing anything; while we hold the row lock, nobody can abandon it under us.
           const [run] = await tx.$queryRaw<Array<{ status: string }>>`
             SELECT status::text AS status FROM ingestion_runs
             WHERE id = ${runId}::uuid FOR UPDATE`;
@@ -129,16 +111,12 @@ export class PrismaVehicleRepository implements VehicleRepositoryPort {
             throw new IngestionLockLostError(runId, run?.status ?? null);
           }
 
-          // 1. Vehicle types first: links reference them. Never deleted (reference data that
-          //    makes which failed this run may still point to).
           const vehicleTypesWritten = await tx.$executeRaw`
             INSERT INTO vehicle_types AS t (id, name)
             SELECT * FROM unnest(${rows.typeIds}::int[], ${rows.typeNames}::text[])
             ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name
             WHERE t.name IS DISTINCT FROM EXCLUDED.name`;
 
-          // 2. Makes: insert new ones, rename changed ones, leave the rest untouched.
-          //    `xmax = 0` holds only for rows this statement inserted (not updated).
           const [makes] = await tx.$queryRaw<Array<{ inserted: number; renamed: number }>>`
             WITH written AS (
               INSERT INTO makes AS m (id, name)
@@ -151,11 +129,9 @@ export class PrismaVehicleRepository implements VehicleRepositoryPort {
                    count(*) FILTER (WHERE NOT inserted)::int AS renamed
             FROM written`;
 
-          // 3. Makes no longer upstream (their links go with them: ON DELETE CASCADE).
           const makesDeleted = await tx.$executeRaw`
             DELETE FROM makes WHERE NOT (id = ANY(${rows.makeIds}::int[]))`;
 
-          // 4. Links of the synced makes that upstream no longer reports.
           const linksRemoved = await tx.$executeRaw`
             DELETE FROM make_vehicle_types AS link
             WHERE link.make_id = ANY(${rows.syncedMakeIds}::int[])
@@ -167,18 +143,15 @@ export class PrismaVehicleRepository implements VehicleRepositoryPort {
                   AND fresh.vehicle_type_id = link.vehicle_type_id
               )`;
 
-          // 5. New links.
           const linksAdded = await tx.$executeRaw`
             INSERT INTO make_vehicle_types (make_id, vehicle_type_id)
             SELECT * FROM unnest(${rows.linkMakeIds}::int[], ${rows.linkTypeIds}::int[])
             ON CONFLICT DO NOTHING`;
 
-          // 6. Record which makes are now in sync (failed makes keep their old timestamp).
           await tx.$executeRaw`
             UPDATE makes SET vehicle_types_synced_at = now()
             WHERE id = ANY(${rows.syncedMakeIds}::int[])`;
 
-          // 7. Finish the run in the same transaction as its data.
           const assignments = [
             Prisma.sql`status = ${outcome.status}::"IngestionStatus"`,
             Prisma.sql`finished_at = now()`,
@@ -231,11 +204,8 @@ export class PrismaVehicleRepository implements VehicleRepositoryPort {
   }
 }
 
-/** The snapshot as parallel arrays for `unnest`, validated so a bad snapshot fails before
- *  the transaction instead of as a constraint violation halfway through it. */
 export function toSnapshotRows(snapshot: VehicleSnapshot) {
   if (snapshot.makes.length === 0) {
-    // An empty list would delete every make: most likely a truncated upstream response.
     throw new RangeError('Refusing to commit a snapshot without makes');
   }
   const makeIds: number[] = [];
@@ -290,7 +260,6 @@ function summaryAssignments(summary: RunSummary): Prisma.Sql[] {
 function toIngestionRun(row: RunRow): IngestionRun {
   return {
     id: row.id,
-    // Postgres enums constrain both columns to exactly these values.
     status: row.status as IngestionStatus,
     trigger: row.trigger as IngestionTrigger,
     startedAt: row.startedAt,

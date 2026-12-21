@@ -1,7 +1,6 @@
 import { Injectable, type OnApplicationShutdown } from '@nestjs/common';
 import { InjectPinoLogger, PinoLogger } from 'nestjs-pino';
 
-/** Emits the `app.startup` and `app.shutdown` events (see docs/logging.md). */
 @Injectable()
 export class LifecycleLogger implements OnApplicationShutdown {
   constructor(@InjectPinoLogger(LifecycleLogger.name) private readonly logger: PinoLogger) {}

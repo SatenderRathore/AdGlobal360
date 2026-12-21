@@ -34,7 +34,6 @@ const OPTIONS: NhtsaClientOptions = {
 const xmlResponse = (body: string): Response =>
   new Response(body, { headers: { 'content-type': 'text/xml' } });
 
-/** A fetch that answers each call with the next response (or failure) in the list. */
 function scriptedFetch(...steps: Array<Response | Error>) {
   return vi.fn<FetchFn>(() => {
     const step = steps.shift();

@@ -2,7 +2,6 @@ import { IngestionLockLostError, PersistenceError } from '../../../src/common/er
 import { findSqlState, toPersistenceError } from '../../../src/database/persistence-errors.js';
 import { Prisma } from '../../../src/generated/prisma/client.js';
 
-/** Builds the errors Prisma 7 + @prisma/adapter-pg actually throw (shapes probed for real). */
 function prismaError(code: string, message: string, cause?: Record<string, unknown>) {
   return new Prisma.PrismaClientKnownRequestError(`\nInvalid invocation:\n\n${message}`, {
     code,

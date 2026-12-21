@@ -11,7 +11,6 @@ import { VEHICLE_REPOSITORY, VEHICLE_SOURCE } from '../../src/vehicles/domain/in
 import { NhtsaClient } from '../../src/vehicles/infrastructure/nhtsa/nhtsa.client.js';
 import { PrismaVehicleRepository } from '../../src/vehicles/infrastructure/persistence/prisma-vehicle.repository.js';
 
-/** A local port with nothing listening, so the database is reliably unreachable. */
 async function closedPort(): Promise<number> {
   const server = createServer().listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -21,7 +20,6 @@ async function closedPort(): Promise<number> {
   return port;
 }
 
-/** Boots the whole application without a database (see vehicle-repository.e2e-spec.ts for one). */
 describe('Application (e2e)', () => {
   let app: INestApplication<App>;
 
@@ -52,7 +50,6 @@ describe('Application (e2e)', () => {
       status: 'error',
       error: { database: { status: 'down', message: 'Database unavailable' } },
     });
-    // The probe is public: no host, port or driver internals in the body.
     expect(JSON.stringify(response.body)).not.toMatch(/127\.0\.0\.1|prisma|P2010/i);
   });
 

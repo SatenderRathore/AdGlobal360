@@ -16,11 +16,6 @@ import {
 type RawEnv = Readonly<Record<string, string | undefined>>;
 type FileReader = (path: string) => string | undefined;
 
-/**
- * Env files for an environment, highest precedence first. Production reads none:
- * there, configuration comes only from real environment variables (12-factor).
- * Tests skip `.env.local` so a developer's local overrides cannot leak into them.
- */
 export function envFilePaths(nodeEnv: NodeEnv, cwd: string): string[] {
   if (nodeEnv === 'production') return [];
   const names = [
@@ -32,7 +27,6 @@ export function envFilePaths(nodeEnv: NodeEnv, cwd: string): string[] {
   return names.map((name) => join(cwd, name));
 }
 
-/** Reads and merges env files; a variable defined in several files keeps its first value. */
 export function readEnvFiles(
   paths: readonly string[],
   readFile: FileReader,
@@ -48,7 +42,6 @@ export function readEnvFiles(
   return merged;
 }
 
-/** Blank values (`PORT=`) mean "not set", so they fall back to the next source or default. */
 function withoutBlanks(env: RawEnv): Record<string, string> {
   return Object.fromEntries(
     Object.entries(env).filter(
@@ -75,13 +68,6 @@ function deepFreeze<T>(value: T): T {
   return value;
 }
 
-/**
- * Validates raw variables against the schema, after applying base and per-environment
- * defaults. Pure: no file or process access, so every rule is unit-testable.
- *
- * @throws ConfigValidationError listing every invalid variable (paths and messages, never values).
- *   Cross-field rules (e.g. production-only requirements) are checked once the fields themselves are valid.
- */
 export function loadConfig(raw: RawEnv): AppConfig {
   const provided = withoutBlanks(raw);
   const nodeEnv = parseNodeEnv(provided['NODE_ENV']);
@@ -106,10 +92,6 @@ const readIfExists: FileReader = (path) => {
   }
 };
 
-/**
- * Entry point used by `main.ts`, before the Nest container is built:
- * precedence is real environment variables > env files > per-environment defaults > base defaults.
- */
 export function loadConfigFromEnvironment(
   env: RawEnv = process.env,
   cwd: string = process.cwd(),

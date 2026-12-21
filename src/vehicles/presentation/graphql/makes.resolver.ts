@@ -7,7 +7,6 @@ import { MakePageModel, MakesFilterInput } from './types/make-page.model.js';
 import { MakeModel } from './types/make.model.js';
 import { VehicleTypeModel } from './types/vehicle-type.model.js';
 
-/** `first` is validated against GRAPHQL_MAX_PAGE_SIZE by the query service, not here. */
 @UseFilters(RethrowExceptionFilter)
 @Resolver(() => MakeModel)
 export class MakesResolver {

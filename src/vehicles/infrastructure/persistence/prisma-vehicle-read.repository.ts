@@ -8,16 +8,10 @@ import type {
   VehicleReadPort,
 } from '../../domain/ports/vehicle-read.port.js';
 
-/** Escapes `\`, `%` and `_` so user text is matched literally by `ILIKE ... ESCAPE '\'`. */
 export function escapeLikePattern(text: string): string {
   return text.replace(/[\\%_]/g, '\\$&');
 }
 
-/**
- * `VehicleReadPort` on PostgreSQL. Raw SQL, so each read is exactly the statement the roadmap
- * describes (keyset page, `ILIKE` served by the trigram index, one batched types query) and
- * user text is always a bound parameter, never part of the SQL string.
- */
 export class PrismaVehicleReadRepository implements VehicleReadPort {
   constructor(private readonly prisma: PrismaService) {}
 
@@ -42,7 +36,6 @@ export class PrismaVehicleReadRepository implements VehicleReadPort {
           : [...filters, Prisma.sql`m.id > ${query.afterMakeId}::int`],
       );
 
-      // One extra row tells whether another page exists, without a second query.
       const [rows, counts] = await Promise.all([
         this.prisma.$queryRaw<Array<{ makeId: number; makeName: string }>>`
           SELECT m.id AS "makeId", m.name AS "makeName" FROM makes m

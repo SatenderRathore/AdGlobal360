@@ -3,7 +3,6 @@ import { PinoLogger } from 'nestjs-pino';
 import { AppConfigService } from '../config/index.js';
 import { PrismaService } from './prisma.service.js';
 
-/** One Prisma client (and connection pool) for the whole application. */
 @Module({
   providers: [
     {

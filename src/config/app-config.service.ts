@@ -1,9 +1,5 @@
 import type { AppConfig } from './config.schema.js';
 
-/**
- * Typed, read-only access to configuration. The only way the rest of the application sees
- * configuration: nothing else reads `process.env` (enforced by the `node/no-process-env` lint rule).
- */
 export class AppConfigService {
   constructor(private readonly config: AppConfig) {}
 

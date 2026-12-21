@@ -12,14 +12,11 @@ import type { VehicleSourcePort } from '../domain/ports/vehicle-source.port.js';
 import { normalizeVehicleTypes } from '../domain/transform/combine.js';
 import { mapWithConcurrency } from './concurrency.js';
 
-/** A run whose heartbeat is older than this is presumed dead and its lock is released. */
 export const STALE_RUN_AFTER_MS = 2 * 60_000;
 export const HEARTBEAT_INTERVAL_MS = 30_000;
 export const PROGRESS_LOG_EVERY = 1_000;
-/** A makes list shorter than this fraction of the stored one is treated as a truncated response. */
 export const MIN_MAKES_RATIO = 0.5;
 
-/** The pino methods the service uses; nestjs-pino's `PinoLogger` fits. */
 export interface IngestionLogger {
   info(details: Record<string, unknown>, message: string): void;
   warn(details: Record<string, unknown>, message: string): void;
@@ -36,19 +33,15 @@ const DEFAULT_TIMINGS: IngestionTimings = {
   heartbeatIntervalMs: HEARTBEAT_INTERVAL_MS,
 };
 
-/** How a run that acquired the lock ended. */
 export interface FinishedRun {
   readonly kind: 'finished';
   readonly runId: string;
   readonly status: 'SUCCEEDED' | 'PARTIAL' | 'FAILED';
   readonly summary?: RunSummary;
-  /** Present when data was committed. */
   readonly stats?: SnapshotWriteStats;
-  /** Present when `status` is FAILED. Safe to store and show: never a raw internal error. */
   readonly errorMessage?: string;
 }
 
-/** Another run holds the lock, so nothing was done. */
 export interface SkippedRun {
   readonly kind: 'skipped';
   readonly activeRun: IngestionRun | null;
@@ -57,13 +50,10 @@ export interface SkippedRun {
 export type IngestionResult = FinishedRun | SkippedRun;
 
 export interface RunOptions {
-  /** Cancels the run (shutdown, Ctrl-C). The run finishes as FAILED and commits nothing. */
   readonly signal?: AbortSignal;
-  /** Called once the lock is taken and the run is RUNNING, before any work starts. */
   readonly onStarted?: (run: IngestionRun) => void;
 }
 
-/** Why a run is being stopped from the inside. */
 type StopReason = 'breaker' | 'lock_lost';
 
 class RunFailure extends Error {
@@ -75,13 +65,6 @@ class RunFailure extends Error {
   }
 }
 
-/**
- * Orchestrates one ingestion run (ROADMAP §4): take the lock, fetch the makes, fan out one
- * vehicle-types call per make, apply the failure policy, and commit the snapshot atomically.
- *
- * The previous snapshot is only ever replaced by a commit, so any failure along the way
- * (upstream down, too many failed makes, shutdown, a lost lock) leaves the served data untouched.
- */
 export class IngestionService implements OnApplicationShutdown {
   private active: Promise<IngestionResult> | undefined;
   private readonly shutdown = new AbortController();
@@ -94,11 +77,6 @@ export class IngestionService implements OnApplicationShutdown {
     private readonly timings: IngestionTimings = DEFAULT_TIMINGS,
   ) {}
 
-  /**
-   * Runs one ingestion, unless one is already running (here or in another replica).
-   * Rejects only when the lock itself can't be taken (the database is unreachable);
-   * after that, every outcome, failures included, is a resolved `FinishedRun`.
-   */
   run(trigger: IngestionTrigger, options: RunOptions = {}): Promise<IngestionResult> {
     if (this.active !== undefined) {
       this.logger.info({ event: 'ingestion.skipped', trigger }, 'Ingestion already running here');
@@ -115,7 +93,6 @@ export class IngestionService implements OnApplicationShutdown {
     return this.active !== undefined;
   }
 
-  /** Stops the active run and waits until it has recorded its outcome. */
   async onApplicationShutdown(): Promise<void> {
     this.shutdown.abort(new Error('application shutting down'));
     await this.active?.catch(() => undefined);
@@ -236,7 +213,6 @@ export class IngestionService implements OnApplicationShutdown {
         if (result.ok) {
           consecutiveFailures = 0;
         } else if (signal.aborted) {
-          // Cancelled mid-flight: not the make's fault, so it must not feed the breaker.
         } else if (++consecutiveFailures >= breakerThreshold) {
           stopRun('breaker');
         }
@@ -250,10 +226,8 @@ export class IngestionService implements OnApplicationShutdown {
       },
       { signal },
     ).catch((): never => {
-      // The pool only rejects once the signal aborted (`fn` never throws).
       throw stoppedFailure(stopReason(), breakerThreshold);
     });
-    // It resolves normally when every make had already started at the abort.
     if (signal.aborted) throw stoppedFailure(stopReason(), breakerThreshold);
 
     const vehicleTypesByMake = new Map<number, readonly VehicleType[]>();
@@ -288,7 +262,6 @@ export class IngestionService implements OnApplicationShutdown {
     return { kind: 'finished', runId, status, summary, stats };
   }
 
-  /** Never rejects: a failed make is a value, so one bad call can't sink the batch. */
   private async fetchTypesFor(
     makeId: number,
     signal: AbortSignal,
@@ -308,7 +281,6 @@ export class IngestionService implements OnApplicationShutdown {
     }
   }
 
-  /** An empty or sharply shrunken list is more likely a broken response than real data. */
   private async guardAgainstShrink(fetchedCount: number): Promise<void> {
     if (fetchedCount === 0) throw new RunFailure('The makes list from the source is empty');
     const stored = await this.repository.countMakes();
@@ -323,7 +295,6 @@ export class IngestionService implements OnApplicationShutdown {
     const message = describeFailure(error);
     const summary = error instanceof RunFailure ? error.summary : undefined;
     try {
-      // `false`: the run was no longer RUNNING (its lock was lost), so there is nothing to record.
       await this.repository.failRun(runId, message, summary);
     } catch (recordError) {
       this.logger.error(
@@ -357,17 +328,11 @@ class UnexpectedFailure extends AppError {
   }
 }
 
-/** The first `limit` makes by id (`0` = all): a dev shortcut for fast local cycles. */
 function selectMakes(makes: readonly Make[], limit: number): Make[] {
   const sorted = [...makes].sort((a, b) => a.makeId - b.makeId);
   return limit > 0 ? sorted.slice(0, limit) : sorted;
 }
 
-/**
- * The text stored on the run and later shown by the API. Only errors raised on purpose
- * (`AppError`, `RunFailure`) are described; anything else is reduced to a fixed phrase so
- * driver and stack-trace details never reach the database or the clients.
- */
 function describeFailure(error: unknown): string {
   if (error instanceof RunFailure) return error.message;
   if (error instanceof AbortedError) return 'Ingestion was cancelled';
@@ -375,7 +340,6 @@ function describeFailure(error: unknown): string {
   return 'Unexpected error during ingestion';
 }
 
-/** The failure for a run stopped from the inside (breaker, lost lock) or by the caller. */
 function stoppedFailure(reason: StopReason | undefined, breakerThreshold: number): RunFailure {
   if (reason === 'breaker') {
     return new RunFailure(

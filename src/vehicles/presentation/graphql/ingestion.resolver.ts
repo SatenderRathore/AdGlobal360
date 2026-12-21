@@ -25,7 +25,6 @@ export class IngestionResolver {
     return this.queries.latestIngestionRun();
   }
 
-  /** Authentication first, then the flag: an anonymous caller learns nothing about the flag. */
   @Mutation(() => IngestionRunModel, {
     description:
       'Starts an ingestion run in the background and returns it (status RUNNING). Poll `latestIngestionRun` for progress. Requires the x-api-key header; disabled unless FEATURE_INGESTION_MUTATION is on.',

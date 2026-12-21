@@ -5,13 +5,10 @@ import {
   PrismaVehicleReadRepository,
 } from '../../../../src/vehicles/infrastructure/persistence/prisma-vehicle-read.repository.js';
 
-/** Captures the SQL text and bound values of tagged-template `$queryRaw` calls. */
 function setup(rows: unknown[][] = [[], [{ total: 0 }]]) {
   const queue = [...rows];
   const statements: Array<{ sql: string; values: unknown[] }> = [];
   const prisma = {
-    // `$queryRaw` is a tag function: rebuild the statement the way Prisma does (nested fragments
-    // flattened, every value a numbered parameter).
     $queryRaw: vi.fn((strings: TemplateStringsArray, ...params: unknown[]) => {
       const query = Prisma.sql(strings, ...params);
       statements.push({ sql: query.text.replace(/\s+/g, ' ').trim(), values: query.values });

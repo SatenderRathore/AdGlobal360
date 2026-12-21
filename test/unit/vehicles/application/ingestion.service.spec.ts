@@ -460,7 +460,6 @@ describe('IngestionService', () => {
           expect.any(String),
         ),
       );
-      // An unexpected (non-AppError) heartbeat failure is logged as is.
       repository.heartbeat.mockRejectedValue(new Error('weird'));
       gate.resolve({ items: [], rejected: [] });
       expect(await pending).toMatchObject({ status: 'FAILED' });

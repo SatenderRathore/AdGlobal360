@@ -11,7 +11,6 @@ import { catchRejection } from '../../../helpers/catch-error.js';
 
 const url = new URL('https://vpic.example.test/api/vehicles/getallmakes?format=XML');
 
-/** A fetch that only settles when its signal aborts, like a request to a server that hangs. */
 const hangingFetch: FetchFn = (_input, init) =>
   new Promise((_resolve, reject) => {
     init.signal?.addEventListener('abort', () => {

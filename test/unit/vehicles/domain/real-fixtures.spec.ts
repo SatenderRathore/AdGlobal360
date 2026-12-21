@@ -5,11 +5,6 @@ import {
 } from '../../../../src/vehicles/domain/index.js';
 import { declaredCount, readFixture } from '../../../helpers/nhtsa-fixtures.js';
 
-/**
- * Regression tests against genuine NHTSA payloads captured by scripts/capture-fixtures.sh.
- * They pin the behaviour on real data (entities, trailing spaces, numeric-looking names, the
- * full ~12.5k-make document) rather than on hand-written XML only.
- */
 describe('real NHTSA payloads', () => {
   describe('getallmakes (full document)', () => {
     const xml = readFixture('makes.full.xml.gz');

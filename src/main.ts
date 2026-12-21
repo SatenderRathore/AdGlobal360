@@ -11,8 +11,6 @@ import { basePinoOptions } from './logging/logger-options.js';
 
 const version = readAppVersion();
 
-// Structured logger for everything that happens outside the Nest container: invalid config,
-// boot failures, crashes and forced shutdowns. Same JSON shape as the application logger.
 let processLogger = pino(basePinoOptions({ service: SERVICE_NAME, version }, 'info'));
 
 function exitWithFatal(event: string, error: unknown, message: string): never {
@@ -27,7 +25,6 @@ process.on('uncaughtException', (error) =>
   exitWithFatal('unexpected.exception', error, 'Uncaught exception'),
 );
 
-/** Fail fast: validate configuration before building the container. */
 function loadConfigOrExit(): AppConfig {
   try {
     return loadConfigFromEnvironment();
@@ -43,7 +40,6 @@ function loadConfigOrExit(): AppConfig {
   }
 }
 
-/** Nest closes the server and runs shutdown hooks on SIGTERM/SIGINT; never let that hang forever. */
 function armShutdownTimeout(timeoutMs: number): void {
   for (const signal of ['SIGTERM', 'SIGINT'] as const) {
     process.once(signal, () => {

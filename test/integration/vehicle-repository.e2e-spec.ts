@@ -21,7 +21,6 @@ import {
 
 const SUMMARY: RunSummary = { makesTotal: 3, makesSucceeded: 3, makesFailed: 0, failedMakeIds: [] };
 
-/** `[makeId, makeName, typeIds | null]`; null = the make's types fetch failed this run. */
 type MakeSpec = readonly [number, string, readonly number[] | null];
 
 const TYPE_NAMES: Readonly<Record<number, string>> = {
@@ -72,13 +71,11 @@ describe('PrismaVehicleRepository (real PostgreSQL)', () => {
     return result.run;
   }
 
-  /** Commits through a fresh run, as every ingestion does. */
   async function commit(data: VehicleSnapshot, status: 'SUCCEEDED' | 'PARTIAL' = 'SUCCEEDED') {
     const run = await startedRun();
     return repo.commitSnapshot(run.id, data, { status, summary: SUMMARY });
   }
 
-  /** The stored snapshot as `[makeId, makeName, typeIds]`, sorted. */
   async function stored() {
     const makes = await prisma.make.findMany({
       orderBy: { id: 'asc' },
@@ -262,9 +259,9 @@ describe('PrismaVehicleRepository (real PostgreSQL)', () => {
         makesInserted: 1,
         makesRenamed: 1,
         makesDeleted: 1,
-        vehicleTypesWritten: 1, // type 7 is new
-        linksAdded: 2, // 1→7, 4→2
-        linksRemoved: 1, // 1→2 (3→6 went with make 3)
+        vehicleTypesWritten: 1,
+        linksAdded: 2,
+        linksRemoved: 1,
       });
       await expect(stored()).resolves.toEqual([
         [1, 'ACME MOTORS', [3, 7]],
@@ -321,7 +318,6 @@ describe('PrismaVehicleRepository (real PostgreSQL)', () => {
 
     it('rolls everything back when a statement fails halfway', async () => {
       await commit(snapshot([1, 'ACME', [2]]));
-      // Vehicle types are written first; the out-of-range make id then fails the makes insert.
       const error = await catchRejection(
         commit(snapshot([1, 'ACME', [2, 7]], [2_147_483_648, 'TOO BIG', []])),
         PersistenceError,

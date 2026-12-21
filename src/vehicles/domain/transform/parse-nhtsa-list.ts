@@ -5,29 +5,16 @@ import { parseXml } from '../xml/xml-parser.js';
 import { envelopeSchema } from './nhtsa.schemas.js';
 
 export interface ListDocumentSpec<T> {
-  /** Name used in errors and logs, e.g. "makes". */
   readonly document: string;
-  /** XML element of one record, e.g. "AllVehicleMakes". */
   readonly recordTag: string;
-  /** Validates one raw record and maps it to a domain object. */
   readonly recordSchema: z.ZodType<T>;
-  /** Natural key used to drop duplicate records. */
   readonly keyOf: (item: T) => number;
 }
 
 export interface ListDocument<T> extends ParseOutcome<T> {
-  /** vPIC's echo of the query, e.g. "Make ID: 440" (absent on some endpoints). */
   readonly searchCriteria: string | undefined;
 }
 
-/**
- * Parses one vPIC list document: XML → JSON → validated envelope → validated, de-duplicated
- * domain records. Pure and deterministic; source order is preserved.
- *
- * @throws XmlParseError when the body is not well-formed XML.
- * @throws TransformationError when the document shape is wrong or the record count does not
- *   match the `Count` header (a truncated or corrupted response).
- */
 export function parseNhtsaList<T>(
   xml: string,
   spec: ListDocumentSpec<T>,
@@ -46,7 +33,6 @@ export function parseNhtsaList<T>(
   }
 
   const { Count: declaredCount, Results, SearchCriteria } = envelope.data.Response;
-  // The strict envelope schema requires the record list whenever Results is not empty.
   const records = Results === '' ? [] : (Results[spec.recordTag] as unknown[]);
   if (records.length !== declaredCount) {
     throw new TransformationError(

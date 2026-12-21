@@ -11,10 +11,6 @@ import { ScheduledIngestionTrigger } from './triggers/scheduled-ingestion.trigge
 import { StartupIngestionTrigger } from './triggers/startup-ingestion.trigger.js';
 import { VehiclesModule } from './vehicles.module.js';
 
-/**
- * The long-running server's ingestion triggers (startup check and cron). Kept apart from
- * `VehiclesModule` so the CLI, which runs one ingestion itself, doesn't also start them.
- */
 @Module({
   imports: [ScheduleModule.forRoot(), VehiclesModule],
   providers: [

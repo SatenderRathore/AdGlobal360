@@ -6,13 +6,6 @@ export type NodeEnv = (typeof NODE_ENVS)[number];
 export const LOG_LEVELS = ['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'] as const;
 export type LogLevel = (typeof LOG_LEVELS)[number];
 
-/**
- * Defaults, written exactly as environment variables would be, so that defaults go through
- * the same parsing and validation as real input, and docs/configuration.md mirrors this table.
- *
- * Production defaults are the safe ones (developer conveniences off); the other
- * environments opt in to conveniences in `ENVIRONMENT_DEFAULTS` below.
- */
 export const BASE_DEFAULTS = {
   PORT: '3000',
   LOG_LEVEL: 'info',
@@ -63,7 +56,6 @@ export const ENVIRONMENT_DEFAULTS: Readonly<
 const integer = (min: number, max: number) => z.coerce.number().int().min(min).max(max);
 const flag = () => z.stringbool();
 
-/** Validates the flat environment (strings in, typed values out). Unknown variables are ignored. */
 export const envSchema = z
   .object({
     NODE_ENV: z.enum(NODE_ENVS),
@@ -138,7 +130,6 @@ export const envSchema = z
 
 export type Env = z.infer<typeof envSchema>;
 
-/** Groups the flat, validated environment into the shape the application consumes. */
 export function toAppConfig(env: Env) {
   return {
     env: env.NODE_ENV,
@@ -180,5 +171,4 @@ export function toAppConfig(env: Env) {
   } as const;
 }
 
-/** The validated, immutable application configuration. */
 export type AppConfig = ReturnType<typeof toAppConfig>;
